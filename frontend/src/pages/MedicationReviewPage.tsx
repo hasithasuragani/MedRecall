@@ -25,11 +25,15 @@ export function MedicationReviewPage() {
       .then(([pRes, mRes]) => {
         setPatients(pRes.items);
         setMedications(mRes.items);
-        if (!patientId && pRes.items.length > 0) setPatientId(pRes.items[0].id);
-        if (mRes.items.length > 0) setMedicationId(mRes.items[0].id);
+        if (pRes.items.length > 0) {
+          setPatientId((prev) => prev || pRes.items[0].id);
+        }
+        if (mRes.items.length > 0) {
+          setMedicationId((prev) => prev || mRes.items[0].id);
+        }
       })
       .catch((err) => setError(err?.message || "Failed to load selectors"));
-  }, [patientId]);
+  }, []);
 
   const handleRunReview = async (e: FormEvent) => {
     e.preventDefault();

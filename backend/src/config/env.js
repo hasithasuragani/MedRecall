@@ -32,4 +32,10 @@ export const env = {
   llmModel: process.env.LLM_MODEL || "",
   patternMinCaseThreshold: Number(process.env.PATTERN_MIN_CASE_THRESHOLD || 3),
   corsOrigins: parseList(process.env.CORS_ORIGIN, "http://localhost:5173"),
+  frontendUrl: (process.env.FRONTEND_URL || "http://localhost:5173").replace(/\/+$/, ""),
+  googleClientId: (process.env.GOOGLE_CLIENT_ID || "").trim(),
+  googleClientSecret: (process.env.GOOGLE_CLIENT_SECRET || "").trim(),
+  googleRedirectUri: (
+    process.env.GOOGLE_REDIRECT_URI || "http://localhost:8000/api/v1/auth/google/callback"
+  ).trim(),
 };

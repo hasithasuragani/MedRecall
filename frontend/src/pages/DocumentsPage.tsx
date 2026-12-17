@@ -293,6 +293,8 @@ export function DocumentsPage() {
                     <option value="DOSAGE_DISCREPANCY">DOSAGE_DISCREPANCY</option>
                     <option value="DRUG_INTERACTION">DRUG_INTERACTION</option>
                     <option value="INEFFECTIVE_TREATMENT">INEFFECTIVE_TREATMENT</option>
+                    <option value="DUPLICATE_THERAPY">DUPLICATE_THERAPY</option>
+                    <option value="ADMINISTRATION_ERROR">ADMINISTRATION_ERROR</option>
                     <option value="OTHER">OTHER</option>
                   </select>
                 </div>
@@ -361,10 +363,17 @@ export function DocumentsPage() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => handleDecision("CORRECTED")}
+                    onClick={() => handleDecision("VERIFIED")}
                     className="rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
                   >
-                    Approve & Sync to Memory
+                    Approve as Verified
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDecision("CORRECTED")}
+                    className="rounded-md bg-sky-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-900"
+                  >
+                    Save Corrections &amp; Approve
                   </button>
                   <button
                     type="button"

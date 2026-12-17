@@ -7,8 +7,14 @@ import multer from "multer";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import { env } from "../config/env.js";
+import { PERMISSIONS } from "../config/permissions.js";
 import { patientBankId } from "../integrations/hindsightClient.js";
-import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
+import {
+  assertTenantAccess,
+  requireAuth,
+  requirePermissions,
+  requireRoles,
+} from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
   CAUSALITY_STATUSES,
@@ -88,7 +94,8 @@ router.get(
 router.post(
   "/documents",
   requireAuth,
-  requireRoles("DOCTOR", "PHARMACIST"),
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.DOCUMENTS_UPLOAD),
   uploadLimiter,
   upload.single("file"),
   async (req, res, next) => {
@@ -263,7 +270,8 @@ router.get(
 router.post(
   "/documents/:id/approve",
   requireAuth,
-  requireRoles("DOCTOR", "PHARMACIST"),
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.DOCUMENTS_APPROVE),
   async (req, res, next) => {
     try {
       const docId = uuidSchema.parse(req.params.id);

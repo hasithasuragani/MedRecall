@@ -102,7 +102,19 @@ describe("Comprehensive Workflows: Sessions, Admin Users, Longitudinal Rx/Events
       .send({ refreshToken: doctorARefresh });
     expect(refreshAfterLogout.status).toBe(401);
 
-    // Admin creates a pharmacist, changes role, and disables user
+    // Reject legacy SAFETY_REVIEWER role creation
+    const legacyCreate = await request(app)
+      .post("/api/v1/admin/users")
+      .set("Authorization", `Bearer ${adminAToken}`)
+      .send({
+        name: "Legacy Role",
+        email: "legacy@alpha.demo",
+        password: "NewUser@123",
+        role: "SAFETY_REVIEWER",
+      });
+    expect(legacyCreate.status).toBe(400);
+
+    // Admin creates a pharmacist, changes role to DOCTOR, and disables user
     const createRes = await request(app)
       .post("/api/v1/admin/users")
       .set("Authorization", `Bearer ${adminAToken}`)
@@ -118,9 +130,9 @@ describe("Comprehensive Workflows: Sessions, Admin Users, Longitudinal Rx/Events
     const patchRes = await request(app)
       .patch(`/api/v1/admin/users/${newUserId}`)
       .set("Authorization", `Bearer ${adminAToken}`)
-      .send({ role: "SAFETY_REVIEWER", isActive: false });
+      .send({ role: "DOCTOR", isActive: false });
     expect(patchRes.status).toBe(200);
-    expect(patchRes.body.role).toBe("SAFETY_REVIEWER");
+    expect(patchRes.body.role).toBe("DOCTOR");
     expect(patchRes.body.isActive).toBe(false);
 
     const roleAudit = await AuditLog.findOne({ action: "ROLE_CHANGED", resourceId: newUserId });

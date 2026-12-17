@@ -8,14 +8,18 @@ import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
 import { requestIdMiddleware } from "./middleware/requestId.js";
 import { createAdminRoutes } from "./routes/adminRoutes.js";
 import analyticsRoutes from "./routes/analyticsRoutes.js";
-import authRoutes from "./routes/authRoutes.js";
+import { createAuthRoutes } from "./routes/authRoutes.js";
 import clinicalRoutes from "./routes/clinicalRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import incidentRoutes from "./routes/incidentRoutes.js";
+import patientPortalRoutes from "./routes/patientPortalRoutes.js";
 import patientRoutes from "./routes/patientRoutes.js";
 import { createReviewRoutes } from "./routes/reviewRoutes.js";
 
-export function createApp({ hindsightGateway = new HindsightGateway() } = {}) {
+export function createApp({
+  hindsightGateway = new HindsightGateway(),
+  googleOAuthClient = null,
+} = {}) {
   const app = express();
 
   app.use(helmet());
@@ -44,7 +48,8 @@ export function createApp({ hindsightGateway = new HindsightGateway() } = {}) {
     });
   });
 
-  app.use("/api/v1", authRoutes);
+  app.use("/api/v1", createAuthRoutes({ googleOAuthClient }));
+  app.use("/api/v1", patientPortalRoutes);
   app.use("/api/v1", patientRoutes);
   app.use("/api/v1", clinicalRoutes);
   app.use("/api/v1", incidentRoutes);

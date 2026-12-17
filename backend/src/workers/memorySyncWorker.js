@@ -154,6 +154,7 @@ export async function enqueueInstitutionalSync(incident) {
 
 export async function processPendingOutbox({
   hindsightGateway,
+  hospitalId = null,
   batchSize = 25,
   maxAttempts = 5,
 }) {
@@ -161,11 +162,16 @@ export async function processPendingOutbox({
 
   for (let i = 0; i < batchSize; i += 1) {
     const now = new Date();
+    const query = {
+      status: { $in: ["PENDING", "RETRY", "RECONCILIATION_REQUIRED"] },
+      $or: [{ nextRetryAt: null }, { nextRetryAt: { $lte: now } }],
+    };
+    if (hospitalId) {
+      query.hospitalId = hospitalId;
+    }
+
     const job = await MemorySync.findOneAndUpdate(
-      {
-        status: { $in: ["PENDING", "RETRY", "RECONCILIATION_REQUIRED"] },
-        $or: [{ nextRetryAt: null }, { nextRetryAt: { $lte: now } }],
-      },
+      query,
       {
         $set: { status: "PROCESSING" },
         $inc: { attempts: 1 },

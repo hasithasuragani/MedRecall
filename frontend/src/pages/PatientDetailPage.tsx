@@ -1,8 +1,9 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { CheckCircle2, History, PlusCircle } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { Archive, CheckCircle2, History, PlusCircle } from "lucide-react";
 import { CausalityBadge, SeverityBadge, VerificationBadge } from "@/components/StatusBadges";
 import { ApiClientError, apiRequest } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
 import type {
   Medication,
   PatientTimeline,
@@ -11,16 +12,22 @@ import type {
 } from "@/lib/types";
 
 export function PatientDetailPage() {
+  const { user } = useAuth();
+  const isDoctor = user?.role === "DOCTOR";
+  const navigate = useNavigate();
   const { patientId } = useParams<{ patientId: string }>();
   const [timeline, setTimeline] = useState<PatientTimeline | null>(null);
   const [medications, setMedications] = useState<Medication[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
+  const [confirmArchive, setConfirmArchive] = useState(false);
 
   // Encounter form
   const [department, setDepartment] = useState("Outpatient Medicine");
 
-  // Prescription form
+  // Prescription form (separated medication & encounter states)
+  const [rxEncounterId, setRxEncounterId] = useState("");
+  const [rxMedId, setRxMedId] = useState("");
   const [rxDose, setRxDose] = useState("500");
   const [rxUnit, setRxUnit] = useState("mg");
   const [rxFreq, setRxFreq] = useState("BID");
@@ -38,13 +45,15 @@ export function PatientDetailPage() {
   const [allergyReaction, setAllergyReaction] = useState("");
   const [allergySeverity, setAllergySeverity] = useState("MODERATE");
 
-  // Incident form
+  // Incident form (separated medication state)
   const [selectedEncounterId, setSelectedEncounterId] = useState("");
-  const [selectedMedId, setSelectedMedId] = useState("");
+  const [incMedId, setIncMedId] = useState("");
   const [incidentType, setIncidentType] = useState("ADVERSE_REACTION");
   const [severity, setSeverity] = useState("MODERATE");
   const [causalityStatus, setCausalityStatus] = useState("SUSPECTED");
-  const [reportedSource, setReportedSource] = useState("CLINICIAN");
+  const [reportedSource, setReportedSource] = useState(
+    user?.role === "PHARMACIST" ? "PHARMACIST" : "CLINICIAN"
+  );
   const [description, setDescription] = useState("");
 
   // Intervention / Outcome / Correction inline forms
@@ -55,6 +64,7 @@ export function PatientDetailPage() {
   const [corrDesc, setCorrDesc] = useState("");
   const [ivType, setIvType] = useState("DISCONTINUED");
   const [ivDesc, setIvDesc] = useState("");
+  const [ivAltMedId, setIvAltMedId] = useState("");
   const [outStatus, setOutStatus] = useState("IMPROVED");
   const [outDesc, setOutDesc] = useState("");
 
@@ -69,11 +79,13 @@ export function PatientDetailPage() {
       ]);
       setTimeline(tl);
       setMedications(meds.items);
-      if (tl.encounters.length > 0 && !selectedEncounterId) {
-        setSelectedEncounterId(tl.encounters[0].id);
+      if (tl.encounters.length > 0) {
+        setSelectedEncounterId((prev) => prev || tl.encounters[0].id);
+        setRxEncounterId((prev) => prev || tl.encounters[0].id);
       }
-      if (meds.items.length > 0 && !selectedMedId) {
-        setSelectedMedId(meds.items[0].id);
+      if (meds.items.length > 0) {
+        setRxMedId((prev) => prev || meds.items[0].id);
+        setIncMedId((prev) => prev || meds.items[0].id);
       }
     } catch (err) {
       if (err instanceof ApiClientError && (err.status === 403 || err.status === 404)) {
@@ -81,7 +93,7 @@ export function PatientDetailPage() {
       }
       setError(err instanceof ApiClientError ? err.message : "Failed to load patient timeline");
     }
-  }, [patientId, selectedEncounterId, selectedMedId]);
+  }, [patientId]);
 
   useEffect(() => {
     loadData();
@@ -108,13 +120,13 @@ export function PatientDetailPage() {
 
   const handleCreatePrescription = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedEncounterId || !selectedMedId) return;
+    if (!rxEncounterId || !rxMedId || !isDoctor) return;
     try {
       await apiRequest("/prescriptions", {
         method: "POST",
         body: JSON.stringify({
-          encounterId: selectedEncounterId,
-          medicationId: selectedMedId,
+          encounterId: rxEncounterId,
+          medicationId: rxMedId,
           doseValue: Number(rxDose),
           doseUnit: rxUnit,
           frequency: rxFreq,
@@ -125,6 +137,17 @@ export function PatientDetailPage() {
       await loadData();
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : "Failed to record prescription");
+    }
+  };
+
+  const handleArchivePatient = async () => {
+    if (!patientId || !isDoctor) return;
+    try {
+      await apiRequest(`/patients/${patientId}`, { method: "DELETE" });
+      navigate("/doctor/patients", { replace: true });
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to archive patient");
+      setConfirmArchive(false);
     }
   };
 
@@ -208,7 +231,7 @@ export function PatientDetailPage() {
         body: JSON.stringify({
           patientId,
           encounterId: selectedEncounterId,
-          medicationId: selectedMedId || null,
+          medicationId: incMedId || null,
           incidentType,
           description,
           severity,
@@ -267,10 +290,12 @@ export function PatientDetailPage() {
         body: JSON.stringify({
           interventionType: ivType,
           description: ivDesc,
+          alternativeMedicationId: ivAltMedId || null,
           performedAt: new Date().toISOString(),
         }),
       });
       setIvDesc("");
+      setIvAltMedId("");
       setActiveIncidentId(null);
       await loadData();
     } catch (err) {
@@ -326,13 +351,61 @@ export function PatientDetailPage() {
             {timeline.allergies?.length || 0}
           </p>
         </div>
-        <Link
-          to={`/medication-review?patientId=${timeline.patient.id}`}
-          className="rounded-md bg-sky-900 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-950"
-        >
-          Run Medication Review
-        </Link>
+        <div className="flex flex-wrap items-center gap-2">
+          {isDoctor && (
+            <button
+              type="button"
+              onClick={() => setConfirmArchive(true)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-rose-300 bg-white px-3 py-2 text-xs font-semibold text-rose-800 hover:bg-rose-50"
+            >
+              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+              Archive Patient
+            </button>
+          )}
+          <Link
+            to={
+              isDoctor
+                ? `/doctor/medication-reviews?patientId=${timeline.patient.id}`
+                : `/pharmacist/incidents`
+            }
+            className="rounded-md bg-sky-900 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-950"
+          >
+            {isDoctor ? "Run Medication Review" : "Open Incidents Queue"}
+          </Link>
+        </div>
       </div>
+
+      {confirmArchive && isDoctor && (
+        <div
+          role="dialog"
+          aria-label="Confirm archive patient"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-rose-300 bg-rose-50 p-4 text-sm text-rose-950"
+        >
+          <p>
+            Are you sure you want to archive{" "}
+            <strong>
+              {timeline.patient.patientCode} ({timeline.patient.displayName})
+            </strong>
+            ? The chart will be hidden from active patient lists.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmArchive(false)}
+              className="rounded border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleArchivePatient}
+              className="rounded bg-rose-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-900"
+            >
+              Confirm Archive
+            </button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">
@@ -343,31 +416,33 @@ export function PatientDetailPage() {
       {/* Encounter, Prescription, and Allergy Entry */}
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-4">
-          <form
-            onSubmit={handleCreateEncounter}
-            className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-          >
-            <h2 className="text-sm font-semibold text-slate-900">New Encounter</h2>
-            <div>
-              <label htmlFor="enc-dept" className="block text-xs font-medium text-slate-700">
-                Department
-              </label>
-              <input
-                id="enc-dept"
-                required
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-              />
-            </div>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+          {isDoctor && (
+            <form
+              onSubmit={handleCreateEncounter}
+              className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
             >
-              <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-              Create Encounter
-            </button>
-          </form>
+              <h2 className="text-sm font-semibold text-slate-900">New Encounter</h2>
+              <div>
+                <label htmlFor="enc-dept" className="block text-xs font-medium text-slate-700">
+                  Department
+                </label>
+                <input
+                  id="enc-dept"
+                  required
+                  value={department}
+                  onChange={(e) => setDepartment(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Create Encounter
+              </button>
+            </form>
+          )}
 
           <form
             onSubmit={handleAddAllergy}
@@ -426,71 +501,111 @@ export function PatientDetailPage() {
         </div>
 
         <div className="space-y-4 lg:col-span-2">
-          <form
-            onSubmit={handleCreatePrescription}
-            className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
-          >
-            <h2 className="text-sm font-semibold text-slate-900">Record Prescription</h2>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div>
-                <label htmlFor="rx-dose" className="block text-xs font-medium text-slate-700">
-                  Dose Value
-                </label>
-                <input
-                  id="rx-dose"
-                  type="number"
-                  step="any"
-                  required
-                  value={rxDose}
-                  onChange={(e) => setRxDose(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-              <div>
-                <label htmlFor="rx-unit" className="block text-xs font-medium text-slate-700">
-                  Unit
-                </label>
-                <input
-                  id="rx-unit"
-                  required
-                  value={rxUnit}
-                  onChange={(e) => setRxUnit(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-              <div>
-                <label htmlFor="rx-freq" className="block text-xs font-medium text-slate-700">
-                  Frequency
-                </label>
-                <input
-                  id="rx-freq"
-                  required
-                  value={rxFreq}
-                  onChange={(e) => setRxFreq(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-              <div>
-                <label htmlFor="rx-route" className="block text-xs font-medium text-slate-700">
-                  Route
-                </label>
-                <input
-                  id="rx-route"
-                  required
-                  value={rxRoute}
-                  onChange={(e) => setRxRoute(e.target.value)}
-                  className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
-              </div>
-            </div>
-            <button
-              type="submit"
-              disabled={!selectedEncounterId || !selectedMedId}
-              className="rounded-md bg-sky-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-950 disabled:opacity-50"
+          {isDoctor && (
+            <form
+              onSubmit={handleCreatePrescription}
+              className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm"
             >
-              Add Prescription (Uses Selected Encounter & Medication Below)
-            </button>
-          </form>
+              <h2 className="text-sm font-semibold text-slate-900">Record Prescription</h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="rx-enc" className="block text-xs font-medium text-slate-700">
+                    Encounter
+                  </label>
+                  <select
+                    id="rx-enc"
+                    required
+                    value={rxEncounterId}
+                    onChange={(e) => setRxEncounterId(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  >
+                    {timeline.encounters.map((enc) => (
+                      <option key={enc.id} value={enc.id}>
+                        {enc.department || "Encounter"} ({new Date(enc.startedAt).toLocaleDateString()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="rx-med" className="block text-xs font-medium text-slate-700">
+                    Medication
+                  </label>
+                  <select
+                    id="rx-med"
+                    required
+                    value={rxMedId}
+                    onChange={(e) => setRxMedId(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  >
+                    {medications.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.genericName} ({m.normalizedIngredient})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-4">
+                <div>
+                  <label htmlFor="rx-dose" className="block text-xs font-medium text-slate-700">
+                    Dose Value
+                  </label>
+                  <input
+                    id="rx-dose"
+                    type="number"
+                    step="any"
+                    required
+                    value={rxDose}
+                    onChange={(e) => setRxDose(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rx-unit" className="block text-xs font-medium text-slate-700">
+                    Unit
+                  </label>
+                  <input
+                    id="rx-unit"
+                    required
+                    value={rxUnit}
+                    onChange={(e) => setRxUnit(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rx-freq" className="block text-xs font-medium text-slate-700">
+                    Frequency
+                  </label>
+                  <input
+                    id="rx-freq"
+                    required
+                    value={rxFreq}
+                    onChange={(e) => setRxFreq(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="rx-route" className="block text-xs font-medium text-slate-700">
+                    Route
+                  </label>
+                  <input
+                    id="rx-route"
+                    required
+                    value={rxRoute}
+                    onChange={(e) => setRxRoute(e.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={!rxEncounterId || !rxMedId}
+                className="rounded-md bg-sky-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-sky-950 disabled:opacity-50"
+              >
+                Add Prescription
+              </button>
+            </form>
+          )}
 
           <form
             onSubmit={handleCreateIncident}
@@ -522,8 +637,8 @@ export function PatientDetailPage() {
                 </label>
                 <select
                   id="inc-med"
-                  value={selectedMedId}
-                  onChange={(e) => setSelectedMedId(e.target.value)}
+                  value={incMedId}
+                  onChange={(e) => setIncMedId(e.target.value)}
                   className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
                 >
                   {medications.map((m) => (
@@ -584,7 +699,7 @@ export function PatientDetailPage() {
                 >
                   <option value="SUSPECTED">SUSPECTED</option>
                   <option value="PROBABLE">PROBABLE</option>
-                  <option value="CONFIRMED">CONFIRMED</option>
+                  {isDoctor && <option value="CONFIRMED">CONFIRMED</option>}
                   <option value="UNLIKELY">UNLIKELY</option>
                   <option value="UNASSESSED">UNASSESSED</option>
                 </select>
@@ -668,13 +783,15 @@ export function PatientDetailPage() {
                         >
                           Adjust Dose
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDiscontinueRx(rx.id)}
-                          className="rounded border border-red-300 bg-white px-2 py-1 text-red-800 hover:bg-red-50"
-                        >
-                          Discontinue
-                        </button>
+                        {isDoctor && (
+                          <button
+                            type="button"
+                            onClick={() => handleDiscontinueRx(rx.id)}
+                            className="rounded border border-red-300 bg-white px-2 py-1 text-red-800 hover:bg-red-50"
+                          >
+                            Discontinue
+                          </button>
+                        )}
                       </>
                     )}
                     <button
@@ -903,7 +1020,7 @@ export function PatientDetailPage() {
                     >
                       <option value="SUSPECTED">SUSPECTED</option>
                       <option value="PROBABLE">PROBABLE</option>
-                      <option value="CONFIRMED">CONFIRMED</option>
+                      {isDoctor && <option value="CONFIRMED">CONFIRMED</option>}
                       <option value="UNLIKELY">UNLIKELY</option>
                       <option value="UNASSESSED">UNASSESSED</option>
                     </select>
@@ -950,6 +1067,19 @@ export function PatientDetailPage() {
                       <option value="SWITCHED_MEDICATION">SWITCHED_MEDICATION</option>
                       <option value="MONITORING_ADDED">MONITORING_ADDED</option>
                       <option value="OTHER">OTHER</option>
+                    </select>
+                    <select
+                      aria-label="Alternative medication"
+                      value={ivAltMedId}
+                      onChange={(e) => setIvAltMedId(e.target.value)}
+                      className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                    >
+                      <option value="">No alternative medication</option>
+                      {medications.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          Alternative: {m.genericName} ({m.normalizedIngredient})
+                        </option>
+                      ))}
                     </select>
                     <input
                       aria-label="Intervention description"

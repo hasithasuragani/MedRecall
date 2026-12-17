@@ -13,7 +13,8 @@ describe("Module 4: Document Upload/Extraction Approval, Safety Insights, and Sy
   });
 
   let doctorToken;
-  let safetyToken;
+  let adminToken;
+  let patientToken;
   let p1;
 
   beforeAll(async () => {
@@ -37,7 +38,8 @@ describe("Module 4: Document Upload/Extraction Approval, Safety Insights, and Sy
     };
 
     doctorToken = await login("doctor@medrecall.demo");
-    safetyToken = await login("safety@medrecall.demo");
+    adminToken = await login("admin@medrecall.demo");
+    patientToken = await login("patient@medrecall.demo");
     p1 = await Patient.findOne({ patientCode: "P001" });
   });
 
@@ -103,10 +105,10 @@ describe("Module 4: Document Upload/Extraction Approval, Safety Insights, and Sy
     expect(syncJob).toBeTruthy();
   });
 
-  it("computes de-identified institutional patterns above threshold and dashboard metrics", async () => {
+  it("computes de-identified institutional patterns for Admin only and role-scoped dashboard metrics", async () => {
     const patternRes = await request(app)
       .get("/api/v1/analytics/patterns?windowDays=365")
-      .set("Authorization", `Bearer ${safetyToken}`);
+      .set("Authorization", `Bearer ${adminToken}`);
 
     expect(patternRes.status).toBe(200);
     expect(patternRes.body.signals.length).toBe(1);
@@ -114,8 +116,18 @@ describe("Module 4: Document Upload/Extraction Approval, Safety Insights, and Sy
     expect(patternRes.body.signals[0].caseCount).toBe(3);
     expect(patternRes.body.suppressedGroupsCount).toBe(1); // Metformin (1 case) suppressed
     expect(JSON.stringify(patternRes.body.signals)).not.toContain(p1.id);
-    expect(JSON.stringify(patternRes.body.signals)).not.toContain("Synthetic Patient P001");
+    expect(JSON.stringify(patternRes.body.signals)).not.toContain("Ananya Sharma");
     expect(patternRes.body.limitations.length).toBeGreaterThanOrEqual(2);
+
+    const docDeniedPatterns = await request(app)
+      .get("/api/v1/analytics/patterns?windowDays=365")
+      .set("Authorization", `Bearer ${doctorToken}`);
+    expect(docDeniedPatterns.status).toBe(403);
+
+    const patientDeniedPatterns = await request(app)
+      .get("/api/v1/analytics/patterns?windowDays=365")
+      .set("Authorization", `Bearer ${patientToken}`);
+    expect(patientDeniedPatterns.status).toBe(403);
 
     const dashRes = await request(app)
       .get("/api/v1/analytics/dashboard")

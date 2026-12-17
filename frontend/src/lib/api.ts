@@ -73,6 +73,7 @@ export async function apiRequest<T>(
   const resp = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers,
+    credentials: "include",
   });
 
   if (resp.status === 401 && retryOnAuth && !path.startsWith("/auth/")) {
@@ -81,6 +82,7 @@ export async function apiRequest<T>(
       return apiRequest<T>(path, options, false);
     }
     clearStoredTokens();
+    window.dispatchEvent(new CustomEvent("medrecall:session-expired"));
   }
 
   const payload = await resp.json().catch(() => ({}));

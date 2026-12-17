@@ -1,6 +1,12 @@
 import express from "express";
 import { z } from "zod";
-import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
+import { PERMISSIONS } from "../config/permissions.js";
+import {
+  assertTenantAccess,
+  requireAuth,
+  requirePermissions,
+  requireRoles,
+} from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
   ALLERGY_SEVERITIES,
@@ -35,6 +41,13 @@ const createPatientSchema = z.object({
     .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
     .optional()
     .nullable(),
+  gender: z.string().max(40).optional().nullable(),
+  bloodGroup: z.string().max(16).optional().nullable(),
+  contactPhone: z.string().max(40).optional().nullable(),
+  contactEmail: z.string().email().optional().nullable().or(z.literal("")),
+  address: z.string().max(300).optional().nullable(),
+  emergencyContact: z.string().max(200).optional().nullable(),
+  medicalHistorySummary: z.string().max(2000).optional().nullable(),
   isSynthetic: z.boolean().optional().default(true),
 });
 
@@ -48,6 +61,13 @@ const updatePatientSchema = z
       .or(z.string().regex(/^\d{4}-\d{2}-\d{2}$/))
       .optional()
       .nullable(),
+    gender: z.string().max(40).optional().nullable(),
+    bloodGroup: z.string().max(16).optional().nullable(),
+    contactPhone: z.string().max(40).optional().nullable(),
+    contactEmail: z.string().email().optional().nullable().or(z.literal("")),
+    address: z.string().max(300).optional().nullable(),
+    emergencyContact: z.string().max(200).optional().nullable(),
+    medicalHistorySummary: z.string().max(2000).optional().nullable(),
   })
   .refine((data) => Object.keys(data).length > 0, {
     message: "At least one field must be provided for update",
@@ -90,40 +110,55 @@ router.get("/patients", requireAuth, requireRoles(...CLINICAL_ROLES), async (req
   }
 });
 
-router.post("/patients", requireAuth, requireRoles(...CLINICAL_ROLES), async (req, res, next) => {
-  try {
-    const parsed = createPatientSchema.parse(req.body);
-    const existing = await Patient.findOne({
-      hospitalId: req.user.hospitalId,
-      patientCode: parsed.patientCode.trim(),
-      deletedAt: null,
-    });
-    if (existing) {
-      throw new ApiError(409, "DUPLICATE_PATIENT_CODE", "Patient code already exists in tenant");
+router.post(
+  "/patients",
+  requireAuth,
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.PATIENTS_CREATE),
+  async (req, res, next) => {
+    try {
+      const parsed = createPatientSchema.parse(req.body);
+      const existing = await Patient.findOne({
+        hospitalId: req.user.hospitalId,
+        patientCode: parsed.patientCode.trim(),
+        deletedAt: null,
+      });
+      if (existing) {
+        throw new ApiError(409, "DUPLICATE_PATIENT_CODE", "Patient code already exists in tenant");
+      }
+
+      const patient = await Patient.create({
+        hospitalId: req.user.hospitalId,
+        patientCode: parsed.patientCode.trim(),
+        displayName: parsed.displayName.trim(),
+        dateOfBirth: parsed.dateOfBirth ? new Date(parsed.dateOfBirth) : null,
+        gender: parsed.gender ? parsed.gender.trim() : null,
+        bloodGroup: parsed.bloodGroup ? parsed.bloodGroup.trim() : null,
+        contactPhone: parsed.contactPhone ? parsed.contactPhone.trim() : null,
+        contactEmail: parsed.contactEmail ? parsed.contactEmail.trim().toLowerCase() : null,
+        address: parsed.address ? parsed.address.trim() : null,
+        emergencyContact: parsed.emergencyContact ? parsed.emergencyContact.trim() : null,
+        medicalHistorySummary: parsed.medicalHistorySummary
+          ? parsed.medicalHistorySummary.trim()
+          : null,
+        isSynthetic: parsed.isSynthetic,
+      });
+
+      await recordAudit({
+        hospitalId: req.user.hospitalId,
+        actorId: req.user.id,
+        action: "PATIENT_CREATED",
+        resourceType: "PATIENT",
+        resourceId: patient.id,
+        outcome: "SUCCESS",
+      });
+
+      res.status(201).json(patient);
+    } catch (err) {
+      next(err);
     }
-
-    const patient = await Patient.create({
-      hospitalId: req.user.hospitalId,
-      patientCode: parsed.patientCode.trim(),
-      displayName: parsed.displayName.trim(),
-      dateOfBirth: parsed.dateOfBirth ? new Date(parsed.dateOfBirth) : null,
-      isSynthetic: parsed.isSynthetic,
-    });
-
-    await recordAudit({
-      hospitalId: req.user.hospitalId,
-      actorId: req.user.id,
-      action: "PATIENT_CREATED",
-      resourceType: "PATIENT",
-      resourceId: patient.id,
-      outcome: "SUCCESS",
-    });
-
-    res.status(201).json(patient);
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 router.get(
   "/patients/:patientId",
@@ -157,7 +192,8 @@ router.get(
 router.patch(
   "/patients/:patientId",
   requireAuth,
-  requireRoles(...CLINICAL_ROLES),
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.PATIENTS_UPDATE),
   async (req, res, next) => {
     try {
       const patientId = uuidParamSchema.parse(req.params.patientId);
@@ -185,6 +221,29 @@ router.patch(
       if (parsed.dateOfBirth !== undefined) {
         patient.dateOfBirth = parsed.dateOfBirth ? new Date(parsed.dateOfBirth) : null;
       }
+      if (parsed.gender !== undefined) {
+        patient.gender = parsed.gender ? parsed.gender.trim() : null;
+      }
+      if (parsed.bloodGroup !== undefined) {
+        patient.bloodGroup = parsed.bloodGroup ? parsed.bloodGroup.trim() : null;
+      }
+      if (parsed.contactPhone !== undefined) {
+        patient.contactPhone = parsed.contactPhone ? parsed.contactPhone.trim() : null;
+      }
+      if (parsed.contactEmail !== undefined) {
+        patient.contactEmail = parsed.contactEmail ? parsed.contactEmail.trim().toLowerCase() : null;
+      }
+      if (parsed.address !== undefined) {
+        patient.address = parsed.address ? parsed.address.trim() : null;
+      }
+      if (parsed.emergencyContact !== undefined) {
+        patient.emergencyContact = parsed.emergencyContact ? parsed.emergencyContact.trim() : null;
+      }
+      if (parsed.medicalHistorySummary !== undefined) {
+        patient.medicalHistorySummary = parsed.medicalHistorySummary
+          ? parsed.medicalHistorySummary.trim()
+          : null;
+      }
 
       await patient.save();
 
@@ -207,7 +266,8 @@ router.patch(
 router.delete(
   "/patients/:patientId",
   requireAuth,
-  requireRoles("DOCTOR", "PHARMACIST"),
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.PATIENTS_ARCHIVE),
   async (req, res, next) => {
     try {
       const patientId = uuidParamSchema.parse(req.params.patientId);
@@ -283,6 +343,7 @@ router.post(
         reactionDescription: parsed.reactionDescription.trim(),
         severity: parsed.severity,
         verificationStatus: parsed.verificationStatus,
+        reportedSource: req.user.role === "PHARMACIST" ? "PHARMACIST" : "CLINICIAN",
         recordedBy: req.user.id,
       });
 

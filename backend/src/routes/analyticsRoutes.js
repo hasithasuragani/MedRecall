@@ -1,6 +1,7 @@
 import express from "express";
 import { z } from "zod";
-import { requireAuth, requireRoles } from "../middleware/auth.js";
+import { PERMISSIONS } from "../config/permissions.js";
+import { requireAuth, requirePermissions, requireRoles } from "../middleware/auth.js";
 import { recordAudit } from "../services/auditService.js";
 import { getDashboardMetrics, getInstitutionalPatterns } from "../services/patternService.js";
 
@@ -9,7 +10,8 @@ const router = express.Router();
 router.get(
   "/analytics/patterns",
   requireAuth,
-  requireRoles("SAFETY_REVIEWER", "ADMIN", "PHARMACIST", "DOCTOR"),
+  requireRoles("ADMIN"),
+  requirePermissions(PERMISSIONS.ANALYTICS_PATTERNS_READ),
   async (req, res, next) => {
     try {
       const windowDays = Math.min(Math.max(Number(req.query.windowDays || 180), 1), 3650);
@@ -39,16 +41,22 @@ router.get(
   }
 );
 
-router.get("/analytics/dashboard", requireAuth, async (req, res, next) => {
-  try {
-    const metrics = await getDashboardMetrics({
-      hospitalId: req.user.hospitalId,
-      role: req.user.role,
-    });
-    res.json(metrics);
-  } catch (err) {
-    next(err);
+router.get(
+  "/analytics/dashboard",
+  requireAuth,
+  requirePermissions(PERMISSIONS.ANALYTICS_DASHBOARD_READ),
+  async (req, res, next) => {
+    try {
+      const metrics = await getDashboardMetrics({
+        hospitalId: req.user.hospitalId,
+        role: req.user.role,
+        userId: req.user.id,
+      });
+      res.json(metrics);
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 export default router;

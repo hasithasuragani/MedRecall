@@ -1,4 +1,6 @@
-export type Role = "DOCTOR" | "PHARMACIST" | "ADMIN" | "SAFETY_REVIEWER";
+export type Role = "DOCTOR" | "PHARMACIST" | "PATIENT" | "ADMIN";
+
+export type AuthProviderKind = "LOCAL" | "GOOGLE" | "BOTH";
 
 export type RetrievalStatus = "SUCCESS" | "EMPTY" | "UNAVAILABLE" | "PARTIAL";
 
@@ -25,6 +27,18 @@ export interface AuthUser {
   name: string;
   email: string;
   role: Role;
+  permissions: string[];
+  patientId: string | null;
+  authProvider: AuthProviderKind;
+  emailVerified: boolean;
+  googleLinked: boolean;
+  hasPassword: boolean;
+  avatarUrl: string | null;
+}
+
+export interface HospitalOption {
+  id: string;
+  name: string;
 }
 
 export interface Patient {
@@ -33,6 +47,13 @@ export interface Patient {
   patientCode: string;
   displayName: string;
   dateOfBirth: string | null;
+  gender?: string | null;
+  bloodGroup?: string | null;
+  contactPhone?: string | null;
+  contactEmail?: string | null;
+  address?: string | null;
+  emergencyContact?: string | null;
+  medicalHistorySummary?: string | null;
   createdAt: string;
 }
 
@@ -52,13 +73,17 @@ export interface Encounter {
   department: string;
   startedAt: string;
   endedAt: string | null;
+  patient?: { id: string; patientCode: string; displayName: string } | null;
 }
 
 export interface Prescription {
   id: string;
+  patientId?: string | null;
   encounterId: string;
   medicationId: string;
   medication: Medication | null;
+  patient?: { id: string; patientCode: string; displayName: string } | null;
+  prescribingDoctor?: string | null;
   doseValue: number;
   doseUnit: string;
   frequency: string;
@@ -85,10 +110,13 @@ export interface PrescriptionHistoryEntry {
 
 export interface MedicationEventRecord {
   id: string;
+  patientId?: string;
   eventType: string;
   summary: string;
   reportedSource: string;
   occurredAt: string;
+  patient?: { id: string; patientCode: string; displayName: string } | null;
+  medication?: Medication | null;
 }
 
 export interface PatientAllergyRecord {
@@ -97,6 +125,7 @@ export interface PatientAllergyRecord {
   reactionDescription: string;
   severity: Severity;
   verificationStatus: VerificationStatus;
+  reportedSource?: string;
   recordedAt: string;
 }
 
@@ -104,7 +133,12 @@ export interface TenantUser {
   id: string;
   name: string;
   email: string;
-  role: Role;
+  role: Role | null;
+  legacyRole?: string | null;
+  pendingRoleReconciliation?: boolean;
+  authProvider?: AuthProviderKind;
+  emailVerified?: boolean;
+  patientId?: string | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -133,12 +167,14 @@ export interface IncidentItem {
   encounterId: string;
   medicationId: string | null;
   medication: Medication | null;
+  patient?: { id: string; patientCode: string; displayName: string } | null;
   sourceDocumentId: string | null;
   incidentType: string;
   description: string;
   severity: Severity;
   causalityStatus: CausalityStatus;
   verificationStatus: VerificationStatus;
+  reportedSource?: string;
   occurredAt: string | null;
   version: number;
   interventions: Intervention[];

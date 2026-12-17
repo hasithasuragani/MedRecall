@@ -1,4 +1,4 @@
-import { ALLERGY_SEVERITIES, VERIFICATION_STATUSES } from "./enums.js";
+import { ALLERGY_SEVERITIES, REPORTED_SOURCES, VERIFICATION_STATUSES } from "./enums.js";
 import { baseSchemaOptions, mongoose, uuidPrimaryKey } from "./schemaHelpers.js";
 
 const patientAllergySchema = new mongoose.Schema(
@@ -14,6 +14,12 @@ const patientAllergySchema = new mongoose.Schema(
       type: String,
       enum: VERIFICATION_STATUSES,
       default: "PENDING_REVIEW",
+      required: true,
+    },
+    reportedSource: {
+      type: String,
+      enum: REPORTED_SOURCES,
+      default: "CLINICIAN",
       required: true,
     },
     recordedBy: { type: String, ref: "User", required: true },

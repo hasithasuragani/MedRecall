@@ -6,8 +6,8 @@ Outcome-aware medication safety intelligence prototype built on the **MERN stack
 
 ## Architecture & Folders
 
-- `backend/` — Node.js + Express REST API (`/api/v1`), Mongoose models & schema versioning, JWT + refresh-session revocation & RBAC, medication normalization, versioned prescription history, longitudinal medication events ledger, structured allergies, evidence-verified recall & Hindsight Reflect claim verifier, PDF/TXT document extraction & clinician approval gate, private file streaming, de-identified institutional pattern analytics, Hindsight adapter, background outbox sync worker, Vitest suite
-- `frontend/` — React 19 + Vite + TypeScript + Tailwind CSS UI (Dashboard, Patients & Timeline with Prescriptions/Allergies/Events/Incident Corrections, Medication Review Alerts, Documents & Extraction Review + Original File Download, Safety Insights, Admin User Governance & Outbox Sync/Audit Console)
+- `backend/` — Node.js + Express REST API (`/api/v1`), Mongoose models & schema versioning (`1.2.0`), JWT + refresh-session revocation, Google OAuth 2.0 PKCE & ID-token verification, centralized 4-role RBAC (`DOCTOR`, `PHARMACIST`, `PATIENT`, `ADMIN`), 1-to-1 patient linking tokens, Patient Portal API (`/patient-portal/*`), medication normalization, versioned prescription history, longitudinal medication events ledger, structured allergies, evidence-verified recall & Hindsight Reflect claim verifier, PDF/TXT document extraction & clinician approval gate, private file streaming, de-identified institutional pattern analytics (Admin governance), Hindsight adapter, tenant-scoped outbox sync worker, Vitest suite
+- `frontend/` — React 19 + Vite + TypeScript + Tailwind CSS UI with dedicated role-scoped sidebars & dashboards (`Doctor`, `Pharmacist`, `Patient`, `Admin`), Google Sign-In & Patient Registration/Onboarding, Patient Portal (profile, medications, allergies, timeline, experience reporting, documents), Clinical Workflows, and Admin Governance Console
 
 ## Environment Variables
 
@@ -24,9 +24,11 @@ Copy `.env.example` to `.env` in `backend/` and `frontend/` (optional for local 
   - `UPLOAD_DIR=./uploads`, `UPLOAD_MAX_BYTES=10485760`
   - `LLM_API_KEY=`, `LLM_API_BASE_URL=`, `LLM_MODEL=` (optional OpenAI-compatible extractor; deterministic local extractor used as guarded fallback)
   - `PATTERN_MIN_CASE_THRESHOLD=3`
-  - `CORS_ORIGIN=http://localhost:5173`
+  - `CORS_ORIGIN=http://localhost:5173`, `FRONTEND_URL=http://localhost:5173`
+  - `GOOGLE_CLIENT_ID=`, `GOOGLE_CLIENT_SECRET=`, `GOOGLE_REDIRECT_URI=http://localhost:8000/api/v1/auth/google/callback`
 - **Frontend (`frontend/.env`)**:
   - `VITE_API_URL=http://localhost:8000/api/v1`
+  - `VITE_GOOGLE_CLIENT_ID=` (optional)
 
 ## Setup & Start Commands (Windows PowerShell)
 
@@ -36,13 +38,20 @@ cd MedRecall\backend; npm install
 cd ..\frontend; npm install
 ```
 
-### 2. Optional: Seed External MongoDB
+### 2. Optional: Seed or Migrate External MongoDB
 If using an external `MONGODB_URI` instead of the persistent local `.local-mongodb` fallback:
 ```powershell
-cd MedRecall\backend; npm run seed
+cd MedRecall\backend; npm run migrate; npm run seed
 ```
 
-### 3. Run Backend & Frontend
+### 3. Google OAuth 2.0 Setup (Optional)
+Set in `MedRecall\backend\.env` (never expose `GOOGLE_CLIENT_SECRET` to the frontend):
+- `GOOGLE_CLIENT_ID=<your-google-oauth-client-id>`
+- `GOOGLE_CLIENT_SECRET=<your-google-oauth-client-secret>`
+- `GOOGLE_REDIRECT_URI=http://localhost:8000/api/v1/auth/google/callback`
+- `FRONTEND_URL=http://localhost:5173`
+
+### 4. Run Backend & Frontend
 Terminal 1 (API on `http://localhost:8000`):
 ```powershell
 cd MedRecall\backend; npm run dev
@@ -55,12 +64,12 @@ cd MedRecall\frontend; npm run dev
 
 ## Synthetic Demo Accounts (Password: `Pass@1234`)
 
-- **Doctor**: `doctor@medrecall.demo`
-- **Pharmacist**: `pharmacist@medrecall.demo`
-- **Safety Reviewer**: `safety@medrecall.demo`
-- **Admin**: `admin@medrecall.demo`
+- **Doctor**: `doctor@medrecall.demo` → `/doctor/dashboard`
+- **Pharmacist**: `pharmacist@medrecall.demo` → `/pharmacist/dashboard`
+- **Patient (Linked to P001)**: `patient@medrecall.demo` → `/patient/dashboard`
+- **Admin**: `admin@medrecall.demo` → `/admin/dashboard`
 
-Includes synthetic patients `P001` (Amoxicillin reaction, discontinued & switched to Azithromycin, resolved outcomes, allergy record, prescription history, event ledger), `P002` (Metformin history + pending Lisinopril incident), and `P003`/`P004` (verified Amoxicillin signals for institutional safety insights).
+Includes synthetic patients `P001` (Ananya Sharma — Amoxicillin reaction, discontinued & switched to Azithromycin active prescription, resolved outcomes, allergy record, prescription history, event ledger), `P002` (Metformin history + pending Lisinopril incident), and `P003`/`P004` (verified Amoxicillin signals for institutional safety insights).
 
 ## Verification Commands
 

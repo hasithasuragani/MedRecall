@@ -115,14 +115,14 @@ export function AlertCard({ review, onDispositionChange }: AlertCardProps) {
               {/* 5. Source links */}
               <div className="mt-3 flex flex-wrap items-center gap-4 text-xs">
                 <Link
-                  to={`/patients/${review.patientId}`}
+                  to={`/doctor/patients/${review.patientId}`}
                   className="font-medium text-sky-800 underline hover:text-sky-950"
                 >
                   Open Source Incident ({ev.sourceIncidentId.slice(0, 8)}…)
                 </Link>
                 {ev.sourceDocumentId && (
                   <Link
-                    to={`/documents?doc=${ev.sourceDocumentId}`}
+                    to={`/doctor/documents?doc=${ev.sourceDocumentId}`}
                     className="font-medium text-teal-800 underline hover:text-teal-950"
                   >
                     Source Document ({ev.sourceDocumentId.slice(0, 8)}…)

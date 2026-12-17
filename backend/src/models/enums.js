@@ -1,4 +1,6 @@
-export const ROLES = ["DOCTOR", "PHARMACIST", "ADMIN", "SAFETY_REVIEWER"];
+export const ROLES = ["DOCTOR", "PHARMACIST", "PATIENT", "ADMIN"];
+
+export const AUTH_PROVIDERS = ["LOCAL", "GOOGLE", "BOTH"];
 
 export const INCIDENT_TYPES = [
   "ADVERSE_REACTION",

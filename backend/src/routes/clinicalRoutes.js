@@ -1,10 +1,17 @@
 import express from "express";
 import { z } from "zod";
-import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
+import { PERMISSIONS } from "../config/permissions.js";
+import {
+  assertTenantAccess,
+  requireAuth,
+  requirePermissions,
+  requireRoles,
+} from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
   Encounter,
   Medication,
+  MedicationEvent,
   Patient,
   PRESCRIPTION_STATUSES,
   Prescription,
@@ -71,7 +78,81 @@ const discontinueSchema = z.object({
   endedAt: z.string().datetime({ offset: true }).optional().nullable(),
 });
 
-router.post("/encounters", requireAuth, requireRoles("DOCTOR", "PHARMACIST"), async (req, res, next) => {
+router.get(
+  "/encounters",
+  requireAuth,
+  requireRoles("DOCTOR", "PHARMACIST"),
+  requirePermissions(PERMISSIONS.PATIENTS_READ),
+  async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
+      const filter = { hospitalId: req.user.hospitalId };
+      if (req.query.patientId) filter.patientId = uuidSchema.parse(req.query.patientId);
+
+      const encounters = await Encounter.find(filter).sort({ startedAt: -1 }).limit(limit);
+      const patientIds = Array.from(new Set(encounters.map((e) => e.patientId)));
+      const patients = await Patient.find({ _id: { $in: patientIds }, deletedAt: null }).select(
+        "patientCode displayName"
+      );
+      const patientMap = new Map(patients.map((p) => [p.id, p.toJSON()]));
+
+      res.json({
+        items: encounters.map((e) => ({
+          ...e.toJSON(),
+          patient: patientMap.get(e.patientId) || null,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.get(
+  "/medication-history",
+  requireAuth,
+  requireRoles("DOCTOR", "PHARMACIST"),
+  requirePermissions(PERMISSIONS.PATIENTS_EVENTS_READ),
+  async (req, res, next) => {
+    try {
+      const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
+      const filter = { hospitalId: req.user.hospitalId };
+      if (req.query.patientId) filter.patientId = uuidSchema.parse(req.query.patientId);
+
+      const events = await MedicationEvent.find(filter)
+        .sort({ occurredAt: -1, createdAt: -1 })
+        .limit(limit);
+
+      const patientIds = Array.from(new Set(events.map((e) => e.patientId)));
+      const medIds = Array.from(new Set(events.map((e) => e.medicationId).filter(Boolean)));
+      const [patients, meds] = await Promise.all([
+        Patient.find({ _id: { $in: patientIds }, deletedAt: null }).select(
+          "patientCode displayName"
+        ),
+        Medication.find({ _id: { $in: medIds } }),
+      ]);
+      const patientMap = new Map(patients.map((p) => [p.id, p.toJSON()]));
+      const medMap = new Map(meds.map((m) => [m.id, m.toJSON()]));
+
+      res.json({
+        items: events.map((e) => ({
+          ...e.toJSON(),
+          patient: patientMap.get(e.patientId) || null,
+          medication: e.medicationId ? medMap.get(e.medicationId) || null : null,
+        })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+router.post(
+  "/encounters",
+  requireAuth,
+  requireRoles("DOCTOR"),
+  requirePermissions(PERMISSIONS.ENCOUNTERS_CREATE),
+  async (req, res, next) => {
   try {
     const parsed = createEncounterSchema.parse(req.body);
     const patient = await Patient.findOne({ _id: parsed.patientId, deletedAt: null });
@@ -188,13 +269,19 @@ router.get(
       ]);
 
       const medIds = Array.from(new Set(items.map((p) => p.medicationId)));
-      const meds = await Medication.find({ _id: { $in: medIds } });
+      const patientIds = Array.from(new Set(items.map((p) => p.patientId).filter(Boolean)));
+      const [meds, patients] = await Promise.all([
+        Medication.find({ _id: { $in: medIds } }),
+        Patient.find({ _id: { $in: patientIds } }).select("patientCode displayName"),
+      ]);
       const medMap = new Map(meds.map((m) => [m.id, m.toJSON()]));
+      const patientMap = new Map(patients.map((p) => [p.id, p.toJSON()]));
 
       res.json({
         items: items.map((p) => ({
           ...p.toJSON(),
           medication: medMap.get(p.medicationId) || null,
+          patient: p.patientId ? patientMap.get(p.patientId) || null : null,
         })),
         total,
         page,

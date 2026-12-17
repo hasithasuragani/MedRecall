@@ -2,9 +2,15 @@ import express from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
+import { PERMISSIONS } from "../config/permissions.js";
+import {
+  assertTenantAccess,
+  requireAuth,
+  requirePermissions,
+  requireRoles,
+} from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
-import { MedicationReview, Patient } from "../models/index.js";
+import { Medication, MedicationReview, Patient } from "../models/index.js";
 import { recordAudit } from "../services/auditService.js";
 import { runMedicationReview } from "../services/recallService.js";
 
@@ -38,6 +44,44 @@ const recallLimiter = rateLimit({
 
 export function createReviewRoutes(hindsightGateway) {
   const router = express.Router();
+
+  router.get(
+    "/medication-reviews",
+    requireAuth,
+    requireRoles("DOCTOR", "PHARMACIST"),
+    requirePermissions(PERMISSIONS.ALERTS_READ),
+    async (req, res, next) => {
+      try {
+        const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
+        const filter = { hospitalId: req.user.hospitalId };
+        if (req.query.patientId) filter.patientId = uuidSchema.parse(req.query.patientId);
+        if (req.query.disposition) filter.disposition = String(req.query.disposition);
+
+        const reviews = await MedicationReview.find(filter)
+          .sort({ createdAt: -1 })
+          .limit(limit);
+
+        const patientIds = Array.from(new Set(reviews.map((r) => r.patientId)));
+        const medIds = Array.from(new Set(reviews.map((r) => r.medicationId)));
+        const [patients, meds] = await Promise.all([
+          Patient.find({ _id: { $in: patientIds } }).select("patientCode displayName"),
+          Medication.find({ _id: { $in: medIds } }),
+        ]);
+        const patientMap = new Map(patients.map((p) => [p.id, p.toJSON()]));
+        const medMap = new Map(meds.map((m) => [m.id, m.toJSON()]));
+
+        res.json({
+          items: reviews.map((r) => ({
+            ...r.toJSON(),
+            patient: patientMap.get(r.patientId) || null,
+            medication: medMap.get(r.medicationId) || null,
+          })),
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
 
   router.post(
     "/medication-reviews",

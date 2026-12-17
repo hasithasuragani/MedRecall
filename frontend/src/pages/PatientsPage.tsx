@@ -2,9 +2,14 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Search } from "lucide-react";
 import { ApiClientError, apiRequest } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
 import type { Patient } from "@/lib/types";
 
-export function PatientsPage() {
+export function PatientsPage({ searchOnly = false }: { searchOnly?: boolean }) {
+  const { user } = useAuth();
+  const isDoctor = user?.role === "DOCTOR";
+  const baseRolePath = isDoctor ? "/doctor" : "/pharmacist";
+
   const [patients, setPatients] = useState<Patient[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -14,6 +19,8 @@ export function PatientsPage() {
   const [patientCode, setPatientCode] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [dob, setDob] = useState("");
+  const [gender, setGender] = useState("");
+  const [bloodGroup, setBloodGroup] = useState("");
   const [creating, setCreating] = useState(false);
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
   const [editName, setEditName] = useState("");
@@ -43,6 +50,7 @@ export function PatientsPage() {
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
+    if (!isDoctor) return;
     setCreating(true);
     setError(null);
     try {
@@ -52,11 +60,15 @@ export function PatientsPage() {
           patientCode,
           displayName,
           dateOfBirth: dob || null,
+          gender: gender || null,
+          bloodGroup: bloodGroup || null,
         }),
       });
       setPatientCode("");
       setDisplayName("");
       setDob("");
+      setGender("");
+      setBloodGroup("");
       setShowCreate(false);
       await loadPatients(query);
     } catch (err) {
@@ -68,7 +80,7 @@ export function PatientsPage() {
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingPatient) return;
+    if (!editingPatient || !isDoctor) return;
     setError(null);
     try {
       await apiRequest(`/patients/${editingPatient.id}`, {
@@ -86,19 +98,23 @@ export function PatientsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Patients</h1>
+          <h1 className="text-2xl font-bold text-slate-900">
+            {searchOnly ? "Patient Search" : "Patients"}
+          </h1>
           <p className="text-sm text-slate-600">
-            Permission-scoped synthetic patients within your institution
+            Permission-scoped patients within your institution
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex items-center gap-1.5 rounded-md bg-sky-900 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-950"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          New Synthetic Patient
-        </button>
+        {isDoctor && !searchOnly && (
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-md bg-sky-900 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-950"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            New Synthetic Patient
+          </button>
+        )}
       </div>
 
       {error && (
@@ -107,7 +123,7 @@ export function PatientsPage() {
         </div>
       )}
 
-      {showCreate && (
+      {showCreate && isDoctor && (
         <form
           onSubmit={handleCreate}
           className="grid gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-3"
@@ -145,6 +161,30 @@ export function PatientsPage() {
               type="date"
               value={dob}
               onChange={(e) => setDob(e.target.value)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="new-gender" className="block text-xs font-semibold text-slate-700">
+              Gender (Optional)
+            </label>
+            <input
+              id="new-gender"
+              value={gender}
+              onChange={(e) => setGender(e.target.value)}
+              placeholder="e.g. Female"
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="new-blood" className="block text-xs font-semibold text-slate-700">
+              Blood Group (Optional)
+            </label>
+            <input
+              id="new-blood"
+              value={bloodGroup}
+              onChange={(e) => setBloodGroup(e.target.value)}
+              placeholder="e.g. O+"
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
             />
           </div>
@@ -192,7 +232,7 @@ export function PatientsPage() {
         </button>
       </form>
 
-      {editingPatient && (
+      {editingPatient && isDoctor && (
         <form
           onSubmit={handleSaveEdit}
           className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -249,24 +289,28 @@ export function PatientsPage() {
                     {p.dateOfBirth ? new Date(p.dateOfBirth).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-4 py-3 text-right space-x-3">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPatient(p);
-                        setEditName(p.displayName);
-                      }}
-                      className="text-xs font-medium text-slate-700 underline"
-                    >
-                      Edit
-                    </button>
+                    {isDoctor && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPatient(p);
+                          setEditName(p.displayName);
+                        }}
+                        className="text-xs font-medium text-slate-700 underline"
+                      >
+                        Edit
+                      </button>
+                    )}
+                    {isDoctor && (
+                      <Link
+                        to={`/doctor/medication-reviews?patientId=${p.id}`}
+                        className="text-xs font-medium text-teal-800 underline"
+                      >
+                        Review Medication
+                      </Link>
+                    )}
                     <Link
-                      to={`/medication-review?patientId=${p.id}`}
-                      className="text-xs font-medium text-teal-800 underline"
-                    >
-                      Review Medication
-                    </Link>
-                    <Link
-                      to={`/patients/${p.id}`}
+                      to={`${baseRolePath}/patients/${p.id}`}
                       className="text-xs font-semibold text-sky-900 underline"
                     >
                       Open Timeline

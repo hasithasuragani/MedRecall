@@ -15,6 +15,7 @@ export { MemorySync } from "./MemorySync.js";
 export { Outcome } from "./Outcome.js";
 export { Patient } from "./Patient.js";
 export { PatientAllergy } from "./PatientAllergy.js";
+export { PatientLinkToken } from "./PatientLinkToken.js";
 export { Prescription } from "./Prescription.js";
 export { PrescriptionHistory } from "./PrescriptionHistory.js";
 export { RefreshToken } from "./RefreshToken.js";

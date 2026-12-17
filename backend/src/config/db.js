@@ -6,7 +6,7 @@ import { logger } from "./logger.js";
 
 let memoryServer = null;
 
-export const CURRENT_SCHEMA_VERSION = "1.1.0";
+export const CURRENT_SCHEMA_VERSION = "1.2.0";
 
 export async function connectDatabase(uriOverride) {
   if (mongoose.connection.readyState === 1) {

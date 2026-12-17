@@ -1,7 +1,13 @@
 import express from "express";
 import { z } from "zod";
+import { PERMISSIONS } from "../config/permissions.js";
 import { patientBankId } from "../integrations/hindsightClient.js";
-import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
+import {
+  assertTenantAccess,
+  requireAuth,
+  requirePermissions,
+  requireRoles,
+} from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
   CAUSALITY_STATUSES,
@@ -88,14 +94,15 @@ async function ensurePatientMemoryBank(hospitalId, patientId) {
 router.get(
   "/incidents",
   requireAuth,
-  requireRoles("DOCTOR", "PHARMACIST", "SAFETY_REVIEWER"),
+  requireRoles("DOCTOR", "PHARMACIST"),
+  requirePermissions(PERMISSIONS.INCIDENTS_READ),
   async (req, res, next) => {
     try {
       const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
       const page = Math.max(Number(req.query.page || 1), 1);
       const filter = { hospitalId: req.user.hospitalId, deletedAt: null };
 
-      if (req.query.patientId && req.user.role !== "SAFETY_REVIEWER") {
+      if (req.query.patientId) {
         filter.patientId = uuidSchema.parse(req.query.patientId);
       }
       if (req.query.verificationStatus) {
@@ -121,12 +128,21 @@ router.get(
         MedicationIncident.countDocuments(filter),
       ]);
 
+      const medIds = Array.from(new Set(items.map((i) => i.medicationId).filter(Boolean)));
+      const patientIds = Array.from(new Set(items.map((i) => i.patientId).filter(Boolean)));
+      const [meds, patients] = await Promise.all([
+        Medication.find({ _id: { $in: medIds } }),
+        Patient.find({ _id: { $in: patientIds } }).select("patientCode displayName"),
+      ]);
+      const medMap = new Map(meds.map((m) => [m.id, m.toJSON()]));
+      const patientMap = new Map(patients.map((p) => [p.id, p.toJSON()]));
+
       res.json({
-        items: items.map((i) => {
-          const obj = i.toJSON();
-          if (req.user.role === "SAFETY_REVIEWER") obj.patientId = null;
-          return obj;
-        }),
+        items: items.map((i) => ({
+          ...i.toJSON(),
+          medication: i.medicationId ? medMap.get(i.medicationId) || null : null,
+          patient: patientMap.get(i.patientId) || null,
+        })),
         total,
         page,
         limit,
@@ -224,10 +240,13 @@ router.post(
         parsed.reportedSource || (req.user.role === "PHARMACIST" ? "PHARMACIST" : "CLINICIAN");
 
       // Safety invariant: patient-reported events can never start as CONFIRMED causality.
+      // Pharmacists also cannot directly create CONFIRMED causality incidents.
       const causalityStatus =
         reportedSource === "PATIENT_REPORTED" && parsed.causalityStatus === "CONFIRMED"
           ? "SUSPECTED"
-          : parsed.causalityStatus;
+          : req.user.role !== "DOCTOR" && parsed.causalityStatus === "CONFIRMED"
+            ? "PROBABLE"
+            : parsed.causalityStatus;
 
       const incident = await MedicationIncident.create({
         hospitalId: req.user.hospitalId,
@@ -304,6 +323,16 @@ router.post(
         incident.verificationStatus === "VERIFIED" || incident.verificationStatus === "CORRECTED";
 
       if (parsed.decision === "CORRECTED" && parsed.correctionJson) {
+        if (
+          parsed.correctionJson.causalityStatus === "CONFIRMED" &&
+          req.user.role !== "DOCTOR"
+        ) {
+          throw new ApiError(
+            403,
+            "FORBIDDEN",
+            "Only a doctor may confirm clinical causality (CONFIRMED)"
+          );
+        }
         if (parsed.correctionJson.description) {
           incident.description = parsed.correctionJson.description.trim();
         }

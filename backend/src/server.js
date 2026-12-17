@@ -5,6 +5,7 @@ import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { HindsightGateway } from "./integrations/hindsightClient.js";
 import { SchemaMeta } from "./models/index.js";
+import { runRoleAndAuthMigration } from "./scripts/migrateUsersAndRoles.js";
 import { seedSyntheticDemoData } from "./services/seedService.js";
 import { processPendingOutbox } from "./workers/memorySyncWorker.js";
 
@@ -12,6 +13,10 @@ async function start() {
   await fs.mkdir(env.uploadDir, { recursive: true });
   await connectDatabase();
   await initializeDatabase({ SchemaMeta });
+  const migrationRes = await runRoleAndAuthMigration();
+  if (migrationRes.migratedLegacyReviewers > 0 || migrationRes.backfilledUsers > 0) {
+    logger.info("Startup role/auth migration applied", migrationRes);
+  }
 
   if (!env.mongodbUri && env.allowSyntheticSeed) {
     const seedRes = await seedSyntheticDemoData();

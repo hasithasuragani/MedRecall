@@ -6,6 +6,7 @@ import { env } from "../config/env.js";
 import { patientBankId } from "../integrations/hindsightClient.js";
 import { hashPassword } from "../middleware/auth.js";
 import {
+  ClinicianReview,
   Document,
   DocumentExtraction,
   Encounter,
@@ -157,6 +158,8 @@ export async function seedSyntheticDemoData() {
       name: "Dr. Asha Rao",
       email: "doctor@medrecall.demo",
       passwordHash,
+      authProvider: "LOCAL",
+      emailVerified: true,
       role: "DOCTOR",
     },
     {
@@ -164,20 +167,17 @@ export async function seedSyntheticDemoData() {
       name: "PharmD Priya Nair",
       email: "pharmacist@medrecall.demo",
       passwordHash,
+      authProvider: "LOCAL",
+      emailVerified: true,
       role: "PHARMACIST",
-    },
-    {
-      hospitalId: hospital.id,
-      name: "Safety Officer Meera Iyer",
-      email: "safety@medrecall.demo",
-      passwordHash,
-      role: "SAFETY_REVIEWER",
     },
     {
       hospitalId: hospital.id,
       name: "Admin Arjun Verma",
       email: "admin@medrecall.demo",
       passwordHash,
+      authProvider: "LOCAL",
+      emailVerified: true,
       role: "ADMIN",
     },
   ]);
@@ -229,8 +229,16 @@ export async function seedSyntheticDemoData() {
     {
       hospitalId: hospital.id,
       patientCode: "P001",
-      displayName: "Synthetic Patient P001",
+      displayName: "Ananya Sharma (Synthetic)",
       dateOfBirth: new Date("1986-04-12T00:00:00Z"),
+      gender: "Female",
+      bloodGroup: "O+",
+      contactPhone: "+1-555-0101",
+      contactEmail: "patient@medrecall.demo",
+      address: "142 Demo Oak Avenue, Synthetic City",
+      emergencyContact: "Rohan Sharma (+1-555-0199)",
+      medicalHistorySummary:
+        "Seasonal allergic rhinitis; documented Amoxicillin maculopapular rash (2026), transitioned safely to Azithromycin.",
       isSynthetic: true,
     },
     {
@@ -238,6 +246,7 @@ export async function seedSyntheticDemoData() {
       patientCode: "P002",
       displayName: "Synthetic Patient P002",
       dateOfBirth: new Date("1978-09-23T00:00:00Z"),
+      gender: "Male",
       isSynthetic: true,
     },
     {
@@ -255,6 +264,18 @@ export async function seedSyntheticDemoData() {
       isSynthetic: true,
     },
   ]);
+
+  await User.create({
+    hospitalId: hospital.id,
+    name: "Ananya Sharma (Patient Demo)",
+    email: "patient@medrecall.demo",
+    passwordHash,
+    authProvider: "LOCAL",
+    emailVerified: true,
+    role: "PATIENT",
+    patientId: p1.id,
+    isActive: true,
+  });
 
   // P001 complete medication experience (Amoxicillin -> rash -> switched to Azithromycin -> resolved)
   const enc1 = await Encounter.create({
@@ -318,6 +339,38 @@ export async function seedSyntheticDemoData() {
     },
   ]);
 
+  const rx1Alt = await Prescription.create({
+    hospitalId: hospital.id,
+    patientId: p1.id,
+    encounterId: enc1.id,
+    medicationId: azithro.id,
+    prescriberId: doctor.id,
+    doseValue: 500,
+    doseUnit: "mg",
+    frequency: "QD",
+    route: "ORAL",
+    status: "ACTIVE",
+    version: 1,
+    startAt: new Date("2026-09-11T11:15:00Z"),
+  });
+
+  await PrescriptionHistory.create({
+    hospitalId: hospital.id,
+    prescriptionId: rx1Alt.id,
+    patientId: p1.id,
+    medicationId: azithro.id,
+    version: 1,
+    changeType: "INITIATED",
+    doseValue: 500,
+    doseUnit: "mg",
+    frequency: "QD",
+    route: "ORAL",
+    status: "ACTIVE",
+    changeReason: "Switched from Amoxicillin following suspected cutaneous rash",
+    changedBy: doctor.id,
+    changedAt: new Date("2026-09-11T11:15:00Z"),
+  });
+
   const inc1 = await MedicationIncident.create({
     hospitalId: hospital.id,
     patientId: p1.id,
@@ -333,6 +386,15 @@ export async function seedSyntheticDemoData() {
     occurredAt: new Date("2026-09-11T10:00:00Z"),
     verifiedBy: pharmacist.id,
     verifiedAt: new Date("2026-09-11T12:00:00Z"),
+  });
+
+  await ClinicianReview.create({
+    hospitalId: hospital.id,
+    incidentId: inc1.id,
+    reviewerId: pharmacist.id,
+    decision: "VERIFIED",
+    notes: "Verified against outpatient medication chart and allergy entry",
+    reviewedAt: new Date("2026-09-11T12:00:00Z"),
   });
 
   await Intervention.create({
