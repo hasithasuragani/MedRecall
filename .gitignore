@@ -1,22 +1,17 @@
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-.pytest_cache/
-
-# Node / Next.js
+# Node / Vite
 node_modules/
-.next/
-out/
+dist/
+build/
+coverage/
 
 # Env & secrets
 .env
 .env.*
 !.env.example
 
-# Local uploads & OS
+# Local uploads & logs
 uploads/
+.local-mongodb/
 *.log
 .DS_Store
 Thumbs.db
