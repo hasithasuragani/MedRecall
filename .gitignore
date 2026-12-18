@@ -18,3 +18,8 @@ uploads/
 Thumbs.db
 MedRecall_Demo_1080p*.mp4
 MedRecall_Thumbnail_16x9.jpg
+
+# Internal audit & verification reports
+HINDSIGHT_CLOUD_VERIFICATION_REPORT.md
+MEDRECALL_COMPLETE_PROJECT_AUDIT.md
+MEDRECALL_DATA_PROVENANCE_AUDIT.md
