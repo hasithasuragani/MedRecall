@@ -380,7 +380,7 @@ export function DocumentsPage() {
                   rows={3}
                   value={draftDesc}
                   onChange={(e) => setDraftDesc(e.target.value)}
-                  className="field"
+                  className="field h-auto py-2"
                 />
               </div>
 

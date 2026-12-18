@@ -31,29 +31,36 @@ async function ensureSyncForVerifiedIncidents(hospitalId) {
     deletedAt: null,
   });
 
-  let queued = 0;
-  for (const inc of verified) {
+  const getOrCreateBank = async (patientId) => {
     let bank = await MemoryBank.findOne({
       hospitalId,
       scope: "PATIENT",
-      patientId: inc.patientId,
+      patientId,
     });
     if (!bank) {
       bank = await MemoryBank.create({
         hospitalId,
         scope: "PATIENT",
-        patientId: inc.patientId,
-        hindsightBankRef: patientBankId(hospitalId, inc.patientId),
+        patientId,
+        hindsightBankRef: patientBankId(hospitalId, patientId),
         status: "ACTIVE",
       });
     }
+    return bank;
+  };
 
+  let queued = 0;
+  for (const inc of verified) {
+    const bank = await getOrCreateBank(inc.patientId);
     const idempotencyKey = `${inc.id}:v${inc.version}:RETAIN_EXPERIENCE`;
     const existingSync = await MemorySync.findOne({ idempotencyKey });
     if (!existingSync) {
       await MemorySync.create({
         hospitalId,
+        patientId: inc.patientId,
         incidentId: inc.id,
+        entityType: "INCIDENT",
+        entityId: inc.id,
         bankId: bank.id,
         eventType: "RETAIN_EXPERIENCE",
         idempotencyKey,
@@ -62,6 +69,52 @@ async function ensureSyncForVerifiedIncidents(hospitalId) {
       queued += 1;
     }
   }
+
+  const verifiedAllergies = await PatientAllergy.find({
+    hospitalId,
+    verificationStatus: { $in: ["VERIFIED", "CORRECTED"] },
+  });
+  for (const allergy of verifiedAllergies) {
+    const bank = await getOrCreateBank(allergy.patientId);
+    const idempotencyKey = `allergy:${allergy.id}:v1:RETAIN_PATIENT_ALLERGY`;
+    const existingSync = await MemorySync.findOne({ idempotencyKey });
+    if (!existingSync) {
+      await MemorySync.create({
+        hospitalId,
+        patientId: allergy.patientId,
+        incidentId: null,
+        entityType: "ALLERGY",
+        entityId: allergy.id,
+        bankId: bank.id,
+        eventType: "RETAIN_PATIENT_ALLERGY",
+        idempotencyKey,
+        status: "PENDING",
+      });
+      queued += 1;
+    }
+  }
+
+  const prescriptions = await Prescription.find({ hospitalId });
+  for (const rx of prescriptions) {
+    const bank = await getOrCreateBank(rx.patientId);
+    const idempotencyKey = `prescription:${rx.id}:v${rx.version || 1}:RETAIN_PATIENT_PRESCRIPTION`;
+    const existingSync = await MemorySync.findOne({ idempotencyKey });
+    if (!existingSync) {
+      await MemorySync.create({
+        hospitalId,
+        patientId: rx.patientId,
+        incidentId: null,
+        entityType: "PRESCRIPTION",
+        entityId: rx.id,
+        bankId: bank.id,
+        eventType: "RETAIN_PATIENT_PRESCRIPTION",
+        idempotencyKey,
+        status: "PENDING",
+      });
+      queued += 1;
+    }
+  }
+
   return queued;
 }
 

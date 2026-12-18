@@ -4,9 +4,10 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { AppRoutes } from "@/App";
 import { AlertCard } from "@/components/AlertCard";
+import { PatientOverviewPanel } from "@/components/IntelligencePanels";
 import { ToastProvider } from "@/components/Toast";
 import { AuthContext, type AuthContextValue } from "@/lib/authContext";
-import type { AuthUser, MedicationReviewResult } from "@/lib/types";
+import type { AuthUser, MedicationReviewResult, PatientContextOverview } from "@/lib/types";
 import { ProfilePage } from "@/pages/ProfilePage";
 
 function renderWithAuth(
@@ -142,6 +143,7 @@ describe("MedRecall Role-Based UI, Google Login, and Patient Portal", () => {
     const nav = within(screen.getAllByRole("navigation", { name: "Primary navigation" })[0]);
     expect(nav.getByRole("link", { name: "Prescription Queue" })).toBeInTheDocument();
     expect(nav.getByRole("link", { name: "Medication Incidents" })).toBeInTheDocument();
+    expect(nav.getByRole("link", { name: "Documents" })).toBeInTheDocument();
     expect(nav.queryByRole("link", { name: "Medication Reviews" })).not.toBeInTheDocument();
     expect(nav.queryByRole("link", { name: "Hospital Users" })).not.toBeInTheDocument();
   });
@@ -271,6 +273,175 @@ describe("MedRecall Role-Based UI, Google Login, and Patient Portal", () => {
         expect.objectContaining({ method: "POST" })
       );
     });
+  });
+
+  it("renders dual-source Intelligence sections with provenance, FAERS non-causation, unavailable states, and PatientOverviewPanel refresh", async () => {
+    const onRefresh = vi.fn();
+    const overview: PatientContextOverview = {
+      id: "ov-1",
+      hospitalId: "hosp-1",
+      patientId: "pat-1",
+      status: "PARTIAL",
+      stale: false,
+      staleReason: null,
+      triggeredBy: "CLINICAL_UPDATE",
+      contextVersion: 2,
+      hindsightStatus: "SUCCESS",
+      lastGeneratedAt: "2026-10-15T10:00:00Z",
+      missingInformation: [{ field: "organFunction", message: "Renal eGFR is not structured." }],
+      evidenceSources: [{ source: "VERIFIED_PATIENT_HISTORY", label: "MongoDB", count: 3 }],
+      overviewJson: {
+        profileSummary: {
+          patientId: "pat-1",
+          patientCode: "P001",
+          displayName: "Synthetic Patient P001",
+          ageYears: 40,
+          gender: "Female",
+          dateOfBirth: "1986-04-12T00:00:00Z",
+        },
+        recordedConditions: [{ id: "cond_1", label: "Prior penicillin sensitivity", source: "PATIENT_PROFILE_SUMMARY" }],
+        medicalHistorySummary: "Prior penicillin sensitivity",
+        allergies: [],
+        activeMedications: [
+          {
+            id: "rx-1",
+            medicationId: "med-w",
+            medicationName: "Warfarin",
+            normalizedIngredient: "warfarin",
+            dose: "5 mg DAILY",
+            route: "ORAL",
+            status: "ACTIVE",
+            startAt: "2026-10-01T00:00:00Z",
+          },
+        ],
+        previousMedications: [],
+        verifiedAdverseExperiences: [],
+        pendingUnverifiedExperiences: [],
+        hindsightMemory: { status: "SUCCESS", recalledCount: 1 },
+        missingInformation: [{ field: "organFunction", message: "Renal eGFR is not structured." }],
+      },
+    };
+
+    const { unmount } = render(
+      <PatientOverviewPanel
+        overview={overview}
+        loading={false}
+        refreshing={false}
+        error={null}
+        onRefresh={onRefresh}
+      />
+    );
+    expect(screen.getByText(/Patient clinical context overview/i)).toBeInTheDocument();
+    expect(screen.getByText(/Prior penicillin sensitivity/i)).toBeInTheDocument();
+    expect(screen.getByText(/Renal eGFR is not structured/i)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Refresh overview/i }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const intelReview: MedicationReviewResult = {
+      reviewId: "rev-intel-1",
+      patientId: "pat-1",
+      medicationId: "med-aug",
+      retrievalStatus: "PARTIAL",
+      alertCategory: "HISTORICAL_INCIDENT_FOUND",
+      summary: "Recorded allergy to amoxicillin matches ingredient in Amoxicillin-Clavulanate.",
+      evidence: [],
+      limitations: ["Decision support only."],
+      disposition: "PENDING",
+      recallLatencyMs: 42,
+      createdAt: "2026-10-15T10:00:00Z",
+      intelligence: {
+        medicationIdentification: {
+          medicationId: "med-aug",
+          genericName: "Amoxicillin-Clavulanate",
+          brandName: "Augmentin",
+          normalizedIngredient: "amoxicillin-clavulanate",
+          ingredients: ["amoxicillin", "clavulanate"],
+          rxCui: "197361",
+          drugClasses: ["Penicillin-class Antibacterial"],
+          isAmbiguous: false,
+          lookupSource: "RXNORM",
+        },
+        patientSpecificHistory: {
+          demographics: { ageYears: 40, gender: "Female", hasMedicalHistorySummary: true },
+          recordedConditions: [{ id: "cond_1", label: "Prior sensitivity" }],
+          activePrescriptionsCount: 1,
+          activeMedications: [
+            { id: "rx-1", genericName: "Warfarin", normalizedIngredient: "warfarin", dose: "5 mg DAILY" },
+          ],
+          hindsightMemoryStatus: "SUCCESS",
+        },
+        drugInteractionFindings: {
+          providerStatus: "NOT_CONFIGURED",
+          providerNote: "External DDI provider not configured.",
+          activeConcurrentPrescriptionsCount: 1,
+          databaseInteractions: [],
+          labelSectionInteractions: [
+            {
+              title: "FDA label Drug Interactions section mentions Warfarin",
+              interactingPrescriptionId: "rx-1",
+              interactingMedication: "Warfarin",
+              interactingIngredient: "warfarin",
+              explanation: "Official FDA label notes INR monitoring with warfarin.",
+              evidenceSource: "OFFICIAL_DRUG_LABELING",
+              sourceRecordId: "spl-001",
+              sourceUrl: "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=spl-001",
+              effectiveDate: "20260110",
+            },
+          ],
+        },
+        contraindicationsAndWarnings: {
+          status: "KNOWLEDGE_UNAVAILABLE",
+          labels: [],
+          dailyMedEntries: [],
+        },
+        adverseEffectEvidence: {
+          officialLabelReactions: [],
+          faersSignals: {
+            status: "AVAILABLE",
+            topReportedReactions: [{ reactionTerm: "RASH", spontaneousReportCount: 4200 }],
+            metaLastUpdated: "2026-11-01",
+            sourceUrl: "https://api.fda.gov/drug/event.json",
+            limitation: "Spontaneous FAERS reports do not establish causality and cannot be used to estimate the incidence or probability of an adverse reaction.",
+          },
+        },
+        missingInformation: [{ field: "organFunction", message: "Renal function is not structured." }],
+        evidenceSources: [],
+        clinicalConsiderations: [
+          {
+            id: "f-1",
+            category: "ALLERGY",
+            title: "Documented allergy to amoxicillin",
+            explanation: "Prior rash on amoxicillin.",
+            evidenceSource: "VERIFIED_PATIENT_HISTORY",
+            sourceRecordId: "allergy-1",
+            sourceUrl: null,
+            effectiveDate: null,
+            retrievalDate: "2026-10-15T10:00:00Z",
+            verificationStatus: "VERIFIED",
+            limitations: "Verify cross-reactivity.",
+            clinicalReviewStatus: "VERIFIED",
+          },
+        ],
+        dataAvailabilityAndLimitations: {
+          hindsightStatus: "SUCCESS",
+          knowledgeProviders: {
+            rxnorm: { status: "AVAILABLE" },
+            openfdaLabel: { status: "KNOWLEDGE_UNAVAILABLE" },
+            openfdaFaers: { status: "AVAILABLE" },
+          },
+          limitations: ["Decision support only."],
+        },
+      },
+    };
+
+    render(<AlertCard review={intelReview} />);
+    expect(screen.getByText(/RxCUI 197361/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verified patient history/i)).toBeInTheDocument();
+    expect(screen.getByText(/Official drug labeling/i)).toBeInTheDocument();
+    expect(screen.getByText(/Spontaneous FAERS reports do not establish causality/i)).toBeInTheDocument();
+    expect(screen.getByText(/RASH · 4,200 reports/i)).toBeInTheDocument();
+    expect(screen.getByText(/Official labeling provider could not be reached/i)).toBeInTheDocument();
   });
 });
 

@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { createApp } from "./app.js";
 import { connectDatabase, disconnectDatabase, initializeDatabase } from "./config/db.js";
-import { env } from "./config/env.js";
+import { env, validateProductionEnv } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { HindsightGateway } from "./integrations/hindsightClient.js";
 import { SchemaMeta } from "./models/index.js";
@@ -10,6 +10,7 @@ import { seedSyntheticDemoData } from "./services/seedService.js";
 import { processPendingOutbox } from "./workers/memorySyncWorker.js";
 
 async function start() {
+  validateProductionEnv();
   await fs.mkdir(env.uploadDir, { recursive: true });
   await connectDatabase();
   await initializeDatabase({ SchemaMeta });

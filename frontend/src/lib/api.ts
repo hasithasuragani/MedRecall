@@ -35,25 +35,35 @@ export function clearStoredTokens() {
   localStorage.removeItem(REFRESH_KEY);
 }
 
+let inflightRefresh: Promise<string | null> | null = null;
+
 async function tryRefreshToken(): Promise<string | null> {
+  if (inflightRefresh) return inflightRefresh;
   const { refreshToken } = getStoredTokens();
   if (!refreshToken) return null;
-  try {
-    const resp = await fetch(`${API_BASE_URL}/auth/refresh`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken }),
-    });
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    if (data.accessToken) {
-      setStoredTokens(data.accessToken);
-      return data.accessToken;
+
+  inflightRefresh = (async () => {
+    try {
+      const resp = await fetch(`${API_BASE_URL}/auth/refresh`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      if (data.accessToken) {
+        setStoredTokens(data.accessToken, data.refreshToken);
+        return data.accessToken;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inflightRefresh = null;
     }
-    return null;
-  } catch {
-    return null;
-  }
+  })();
+
+  return inflightRefresh;
 }
 
 export async function apiRequest<T>(

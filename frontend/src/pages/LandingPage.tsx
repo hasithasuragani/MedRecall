@@ -19,9 +19,9 @@ const STEPS = [
 
 const ROLES = [
   ["Doctors", "See a patient's full medication story and any recalled reaction before prescribing"],
-  ["Pharmacists", "Run medication reviews and approve what extraction pulled from documents"],
-  ["Safety reviewers", "Follow verified incidents and de-identified patterns across wards"],
-  ["Administrators", "Manage users, revoke sessions and read the audit trail"],
+  ["Pharmacists", "Manage prescription queues, update permitted doses, and review document drafts"],
+  ["Patients", "View your verified prescriptions, allergies, timeline, and report medication experiences"],
+  ["Administrators", "Manage users, link tokens, memory sync, audit logs, and de-identified insights"],
 ];
 
 const SAFEGUARDS = [

@@ -13,7 +13,7 @@ import clinicalRoutes from "./routes/clinicalRoutes.js";
 import documentRoutes from "./routes/documentRoutes.js";
 import incidentRoutes from "./routes/incidentRoutes.js";
 import patientPortalRoutes from "./routes/patientPortalRoutes.js";
-import patientRoutes from "./routes/patientRoutes.js";
+import { createPatientRoutes } from "./routes/patientRoutes.js";
 import { createReviewRoutes } from "./routes/reviewRoutes.js";
 import { GoogleOAuthService } from "./services/googleOAuthService.js";
 
@@ -22,6 +22,10 @@ export function createApp({
   googleOAuthService = new GoogleOAuthService(),
 } = {}) {
   const app = express();
+
+  if (env.trustProxy !== false) {
+    app.set("trust proxy", env.trustProxy);
+  }
 
   app.use(helmet());
   app.use(
@@ -51,7 +55,7 @@ export function createApp({
 
   app.use("/api/v1", createAuthRoutes(googleOAuthService));
   app.use("/api/v1", patientPortalRoutes);
-  app.use("/api/v1", patientRoutes);
+  app.use("/api/v1", createPatientRoutes(hindsightGateway));
   app.use("/api/v1", clinicalRoutes);
   app.use("/api/v1", incidentRoutes);
   app.use("/api/v1", documentRoutes);

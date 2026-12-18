@@ -26,11 +26,12 @@ In clinical workflows, medication context is often fragmented across prescriptio
 ```mermaid
 flowchart LR
   UI["React 19 + Vite + Tailwind UI<br/>(Doctor · Pharmacist · Patient · Admin)"] -->|HTTPS / Bearer JWT| API["Express REST API (/api/v1)<br/>RBAC · Tenant & Ownership Guards"]
-  API -->|Source of Truth| DB[("MongoDB / Mongoose<br/>(18 Versioned Collections)")]
+  API -->|Source of Truth| DB[("MongoDB / Mongoose<br/>(24 Collections)")]
   API -->|Private Uploads| FS["Local Private Storage<br/>(SHA-256 · UUID keys)"]
-  DB -->|Transactional Outbox| Worker["MemorySync Outbox Worker<br/>(Idempotent · Exponential Backoff)"]
-  Worker -->|Retain / Reconcile| HS["Hindsight Memory Service<br/>(Isolated Patient & Tenant Banks)"]
+  DB -->|Transactional Outbox| Worker["MemorySync Outbox Worker<br/>(Idempotent · Stale Recovery · Backoff)"]
+  Worker -->|PHI-Redacted Retain / Reconcile| HS["Hindsight Memory Service<br/>(Isolated Patient & Tenant Banks)"]
   API -->|Recall / Reflect| HS
+  API -->|RxNorm · DailyMed · OpenFDA Label & FAERS| KB["General Medical Knowledge Layer<br/>(TTL MongoDB Cache + Rate-Limit Handling)"]
   API -->|Claim & Source Verification| DB
 ```
 
@@ -42,7 +43,8 @@ flowchart LR
 | **Backend** | Node.js (ESM), Express 4, Zod validation, Helmet, CORS, Express Rate Limit, Multer, `pdf-parse` |
 | **Database** | MongoDB + Mongoose 8 (with persistent local WiredTiger fallback via `mongodb-memory-server` in dev) |
 | **Authentication** | JWT access tokens + SHA-256 hashed refresh tokens with revocation, Google OAuth 2.0 (PKCE `S256` + HttpOnly signed state cookie + `google-auth-library`) |
-| **Memory Layer** | Hindsight HTTP Gateway (`Retain`, `Recall`, `Reflect`, `Reconcile`) + MongoDB Outbox Worker |
+| **Memory Layer** | Hindsight HTTP Gateway (`Retain`, `Recall`, `Reflect`, `Reconcile`) + MongoDB Outbox Worker (with PHI redaction) |
+| **Medical Knowledge** | NIH RxNorm/RxNav, NIH DailyMed SPL, OpenFDA Drug Labels & FAERS + `MedicalKnowledgeCache` (TTL) |
 | **Testing & Lint** | Vitest, Supertest, React Testing Library, jsdom, ESLint 9 |
 
 ---
@@ -62,10 +64,12 @@ MedRecall enforces centralized role, tenant (`hospitalId`), and patient-ownershi
 
 ## Key Capabilities
 
-### 1. Clinical Core & Longitudinal Ledger
-* **Medication Normalization ([medNormalizer.js](backend/src/services/medNormalizer.js)):** Maps brand names (e.g. `Amoxil`, `Zestril`, `Glucophage`) to normalized active ingredients so allergies and recall queries match across brand/generic variants.
-* **Versioned Prescriptions & Event Ledger:** Every initiation, dose change, hold, discontinuation, allergy, incident verification, intervention (including `alternativeMedicationId`), and append-only outcome writes to `PrescriptionHistory` and `MedicationEvent`.
-* **Evidence-Verified Medication Review ([recallService.js](backend/src/services/recallService.js)):** Queries normalized allergies, structured verified incidents, unverified candidates, and Hindsight `Recall`/`Reflect`. Verifies every cited `source_incident_id` against MongoDB and supports clinician dispositions (`ACKNOWLEDGED`, `ALTERNATIVE_CONSIDERED`, `PROCEEDED_WITH_MONITORING`, `DEFERRED`, or reopening to `PENDING`).
+### 1. Clinical Core, Patient Context & Dual-Source Intelligence
+* **Patient Context Assembler ([patientContextService.js](backend/src/services/patientContextService.js)) & Overview ([patientOverviewService.js](backend/src/services/patientOverviewService.js)):** Aggregates demographics/age, conditions, allergies, active/previous prescriptions, verified incidents, interventions, outcomes, and pending unverified patient/document reports. Automatically generates and refreshes `PatientContextOverview` on patient creation and clinical updates (`GET /patients/:patientId/overview`, `POST /patients/:patientId/overview/refresh`).
+* **Medication Normalization ([medNormalizer.js](backend/src/services/medNormalizer.js)):** Splits combination products (e.g. `Amoxicillin-Clavulanate` → `["amoxicillin", "clavulanate"]`) and resolves standardized drug concepts, RxCUIs, and EPC/ATC drug classes via **NIH RxNav / RxNorm** ([rxnormAdapter.js](backend/src/services/knowledge/rxnormAdapter.js)) with ambiguity detection and local fallback.
+* **General Medical Knowledge Engine ([knowledgeService.js](backend/src/services/knowledge/knowledgeService.js)) & Cache ([MedicalKnowledgeCache.js](backend/src/models/MedicalKnowledgeCache.js)):** Integrates **RxNorm**, **DailyMed SPL**, **OpenFDA Drug Labels** (contraindications, boxed warnings, warnings, interactions section), and **OpenFDA FAERS** (spontaneous signal counts strictly accompanied by non-causation disclaimers), cached in MongoDB with TTL freshness, `429`/timeout retry, and honest `KNOWLEDGE_UNAVAILABLE` reporting. External structured DDI APIs (`DDI_API_BASE_URL`) and optional research data (**SIDER 4.1**, non-commercial `CC-BY-NC-SA 4.0`, unmaintained since 2015 via `SIDER_DATA_PATH`) are cleanly isolated and never fabricated (note: NIH RxNav's DDI endpoint was retired by NLM).
+* **Dual-Source Intelligence & Privacy Boundary ([clinicalIntelligenceService.js](backend/src/services/clinicalIntelligenceService.js), [phiRedactor.js](backend/src/services/phiRedactor.js)):** Combines Source A (structured MongoDB + PHI-redacted Hindsight patient bank for verified incidents, verified allergies, and prescriptions) with Source B (official labeling, FAERS, label interaction checks), detects missing clinical gaps, rejects ungrounded or causal LLM claims, and preserves clinician disposition sign-off (`GET /medication-reviews/:reviewId`).
+* **Versioned Prescriptions & Event Ledger:** Every initiation, dose change, hold, discontinuation, allergy, incident verification, intervention (including post-verification Hindsight reconciliation), and outcome writes to `PrescriptionHistory` and `MedicationEvent`.
 
 ### 2. Google OAuth 2.0 & Secure Patient Record Linking
 * **Google Sign-In ([googleOAuthService.js](backend/src/services/googleOAuthService.js)):** Server-side Authorization Code flow with PKCE (`S256`), HMAC-signed HttpOnly state cookie (`medrecall_oauth_tx`), OIDC `nonce` check, and backend ID token validation (`iss`, `aud`, `exp`, `email_verified`).
@@ -87,12 +91,12 @@ MedRecall/
 │   │   ├── config/          # Env loader, MongoDB + local WiredTiger setup, structured logger
 │   │   ├── integrations/    # Hindsight HTTP gateway (Retain, Recall, Reflect, Reconcile)
 │   │   ├── middleware/      # JWT auth, RBAC, tenant & patient ownership guards, error envelope
-│   │   ├── models/          # 18 Mongoose schemas (UUID keys, schema v1.2.0)
+│   │   ├── models/          # 24 Mongoose schemas (UUID keys, schema v1.2.0)
 │   │   ├── routes/          # auth, patientPortal, patients, clinical, incidents, documents, reviews, analytics, admin
 │   │   ├── scripts/         # seedSynthetic.js & migrateUsersAndRoles.js
-│   │   ├── services/        # recall, Google OAuth, extractor, pattern analytics, medNormalizer, audit, event, migration
-│   │   └── workers/         # Outbox MemorySync worker with exponential backoff
-│   └── tests/               # Vitest + Supertest integration suite (7 files, 24 tests)
+│   │   ├── services/        # clinicalIntelligence, patientContext, patientOverview, phiRedactor, knowledge/*, recall, Google OAuth, extractor, pattern analytics, medNormalizer
+│   │   └── workers/         # Outbox MemorySync worker (idempotent sync, stale recovery, exponential backoff)
+│   └── tests/               # Vitest + Supertest integration suite (9 files, 30 tests)
 ├── frontend/
 │   ├── src/
 │   │   ├── components/      # Layout, AlertCard, GuidedDemo, DnaHelix, RecallPreview, charts, journey timeline
@@ -147,6 +151,10 @@ Copy `.env.example` to `.env` inside `backend/` and `frontend/`. Local defaults 
 | `PATTERN_MIN_CASE_THRESHOLD` | `3` | Minimum verified cases required before surfacing an institutional signal |
 | `CORS_ORIGIN` / `FRONTEND_URL` | `http://localhost:5173` | Allowed frontend origin and OAuth redirect base URL |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_CALLBACK_URL` | *(empty)* | Google OAuth 2.0 credentials ([setup guide](docs/GOOGLE_OAUTH_SETUP.md)) |
+| `EXTERNAL_KNOWLEDGE_ENABLED` | `true` *(false in Vitest)* | Enables RxNorm, DailyMed, and OpenFDA external API lookups |
+| `OPENFDA_API_KEY` / `DDI_API_BASE_URL` / `SIDER_DATA_PATH` | *(empty)* | Optional OpenFDA rate-limit key, licensed DDI API, or local SIDER 4.1 TSV |
+| `KNOWLEDGE_API_TIMEOUT_MS` / `KNOWLEDGE_CACHE_TTL_HOURS` | `4000` / `24` | External medical API timeout and `MedicalKnowledgeCache` TTL |
+| `TRUST_PROXY` | `false` *(1 in prod)* | Express `trust proxy` setting for reverse-proxy rate limiting |
 
 Frontend (`frontend/.env`):
 * `VITE_API_URL=http://localhost:8000/api/v1`
@@ -194,12 +202,12 @@ All four roles are available as one-click demo buttons on `/login` in developmen
 Run the full lint, unit/integration test, and production build checks:
 
 ```powershell
-# Backend: ESLint + Vitest + Supertest (7 test files, 24 tests)
+# Backend: ESLint + Vitest + Supertest (9 test files, 30 tests)
 cd backend; npm run lint; npm test
 
-# Frontend: ESLint + Vitest + React Testing Library (6 tests) + TypeScript & Vite build
+# Frontend: ESLint + Vitest + React Testing Library (7 tests) + TypeScript & Vite build
 cd frontend; npm run lint; npm test; npm run build
 ```
 
-* **Backend suite (`backend/tests/`):** Covers health & error envelopes, JWT + refresh revocation, RBAC & audit logging, brand-to-ingredient normalization, versioned prescriptions & outcomes, Hindsight Retain/Recall/Reflect claim verification, `UNAVAILABLE` vs `EMPTY` vs `PARTIAL` states, PDF/TXT upload & approval gating, de-identified pattern thresholds, Google OAuth PKCE/CSRF/ID-token validation, Patient Portal ownership isolation, single-use `PatientLinkToken` redemption, and legacy `SAFETY_REVIEWER` safe migration.
-* **Frontend suite (`frontend/src/test/roleAndPortal.test.tsx`):** Covers `LoginPage` Google sign-in + 4 demo roles, role-based navigation and cross-role route blocking for `DOCTOR`, `PHARMACIST`, `PATIENT`, and `ADMIN`, `AlertCard` disposition reopening (`PENDING`), and `ProfilePage` password updates.
+* **Backend suite (`backend/tests/`):** Covers health & error envelopes, JWT + refresh rotation/revocation, RBAC & audit logging, combination-drug normalization, versioned prescriptions & outcomes, Hindsight Retain/Recall/Reflect/Reconcile verification & PHI redaction, `UNAVAILABLE` vs `EMPTY` vs `PARTIAL` states, RxNorm/DailyMed/OpenFDA Label/FAERS/cache/429 handling, dual-source clinical intelligence, automatic patient context overviews, PDF/TXT upload & approval gating, de-identified pattern thresholds, Google OAuth PKCE/CSRF/ID-token validation, Patient Portal ownership & self-report onboarding, single-use `PatientLinkToken` redemption, legacy `SAFETY_REVIEWER` safe migration, and Phase 1 production/security regressions.
+* **Frontend suite (`frontend/src/test/roleAndPortal.test.tsx`):** Covers `LoginPage` Google sign-in + 4 demo roles, role-based navigation and cross-role route blocking for `DOCTOR`, `PHARMACIST`, `PATIENT`, and `ADMIN`, `AlertCard` disposition reopening (`PENDING`), dual-source intelligence provenance & FAERS disclaimers, `PatientOverviewPanel` rendering/refresh, and `ProfilePage` password updates.

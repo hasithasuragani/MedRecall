@@ -40,6 +40,7 @@ export function PatientsPage({ focusSearch = false }: { focusSearch?: boolean })
   const [creating, setCreating] = useState(false);
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
   const [editName, setEditName] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
   const [archivingId, setArchivingId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -101,7 +102,8 @@ export function PatientsPage({ focusSearch = false }: { focusSearch?: boolean })
 
   const handleSaveEdit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!editingPatient) return;
+    if (!editingPatient || savingEdit) return;
+    setSavingEdit(true);
     setError(null);
     try {
       await apiRequest(`/patients/${editingPatient.id}`, {
@@ -115,6 +117,8 @@ export function PatientsPage({ focusSearch = false }: { focusSearch?: boolean })
       const msg = err instanceof ApiClientError ? err.message : "Failed to update patient";
       setError(msg);
       toast({ title: "Could not update patient", body: msg, tone: "error" });
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -251,10 +255,10 @@ export function PatientsPage({ focusSearch = false }: { focusSearch?: boolean })
               className="field"
             />
           </div>
-          <Button type="button" variant="quiet" onClick={() => setEditingPatient(null)}>
+          <Button type="button" variant="quiet" onClick={() => setEditingPatient(null)} disabled={savingEdit}>
             Cancel
           </Button>
-          <Button type="submit">Save patient</Button>
+          <Button type="submit" loading={savingEdit}>Save patient</Button>
         </form>
       )}
 

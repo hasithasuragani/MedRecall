@@ -2,6 +2,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { FileText, Plus, ShieldAlert } from "lucide-react";
 import { RecallMarker } from "@/components/brand";
+import { PatientOverviewPanel } from "@/components/IntelligencePanels";
 import { IncidentCard } from "@/components/journey/IncidentCard";
 import { JourneyTimeline } from "@/components/journey/JourneyTimeline";
 import { PatientHeader } from "@/components/journey/PatientHeader";
@@ -14,7 +15,7 @@ import { ApiClientError, apiRequest } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
 import { formatDate, humanize } from "@/lib/format";
 import { gsap, useGSAP } from "@/lib/motion";
-import type { Medication, PatientTimeline } from "@/lib/types";
+import type { Medication, PatientContextOverview, PatientTimeline } from "@/lib/types";
 
 type Tab = "journey" | "medications" | "reactions" | "allergies" | "documents";
 const TABS: Tab[] = ["journey", "medications", "reactions", "allergies", "documents"];
@@ -52,6 +53,10 @@ export function PatientDetailPage() {
 
   const [timeline, setTimeline] = useState<PatientTimeline | null>(null);
   const [medications, setMedications] = useState<Medication[]>([]);
+  const [overview, setOverview] = useState<PatientContextOverview | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewRefreshing, setOverviewRefreshing] = useState(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [accessDenied, setAccessDenied] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -106,9 +111,43 @@ export function PatientDetailPage() {
     }
   }, [patientId]);
 
+  const loadOverview = useCallback(async () => {
+    if (!patientId) return;
+    setOverviewLoading(true);
+    setOverviewError(null);
+    try {
+      const ov = await apiRequest<PatientContextOverview>(`/patients/${patientId}/overview`);
+      setOverview(ov);
+    } catch (err) {
+      setOverviewError(errMsg(err, "Overview unavailable"));
+    } finally {
+      setOverviewLoading(false);
+    }
+  }, [patientId]);
+
+  const handleRefreshOverview = async () => {
+    if (!patientId || overviewRefreshing) return;
+    setOverviewRefreshing(true);
+    setOverviewError(null);
+    try {
+      const ov = await apiRequest<PatientContextOverview>(`/patients/${patientId}/overview/refresh`, {
+        method: "POST",
+      });
+      setOverview(ov);
+      toast({ title: "Patient overview refreshed", body: `Context version ${ov.contextVersion}` });
+    } catch (err) {
+      const msg = errMsg(err, "Failed to refresh overview");
+      setOverviewError(msg);
+      toast({ title: "Overview refresh failed", body: msg, tone: "error" });
+    } finally {
+      setOverviewRefreshing(false);
+    }
+  };
+
   useEffect(() => {
     loadData();
-  }, [loadData]);
+    loadOverview();
+  }, [loadData, loadOverview]);
 
   // Each tab's content settles in when it is opened.
   useGSAP(
@@ -130,7 +169,7 @@ export function PatientDetailPage() {
     try {
       await fn();
       toast(ok);
-      await loadData();
+      await Promise.all([loadData(), loadOverview()]);
       return true;
     } catch (err) {
       toast({ title: fail, body: errMsg(err, fail), tone: "error" });
@@ -371,8 +410,16 @@ export function PatientDetailPage() {
 
       <div ref={panelRef} role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
         {tab === "journey" && (
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
-            <JourneyTimeline timeline={timeline} />
+          <div className="space-y-6">
+            <PatientOverviewPanel
+              overview={overview}
+              loading={overviewLoading}
+              refreshing={overviewRefreshing}
+              error={overviewError}
+              onRefresh={handleRefreshOverview}
+            />
+            <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_280px]">
+              <JourneyTimeline timeline={timeline} />
             <aside className="space-y-4 lg:sticky lg:top-16 lg:self-start">
               <Card data-item className="p-4">
                 <p className="text-sm font-medium text-ink">Reading the journey</p>
@@ -392,10 +439,13 @@ export function PatientDetailPage() {
                   Built from encounters, prescriptions, incidents, interventions, outcomes, documents and allergies on record. Oldest first.
                 </p>
               </Card>
-              <Link data-item to={`/medication-review?patientId=${timeline.patient.id}`} className="btn-quiet w-full">
-                Check a new medication
-              </Link>
+              {isDoctor && (
+                <Link data-item to={`/medication-review?patientId=${timeline.patient.id}`} className="btn-quiet w-full">
+                  Check a new medication
+                </Link>
+              )}
             </aside>
+            </div>
           </div>
         )}
 

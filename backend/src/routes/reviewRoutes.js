@@ -13,6 +13,7 @@ const reviewSchema = z.object({
   medicationId: z.string().uuid(),
   encounterId: z.string().uuid().optional().nullable(),
   reviewContext: z.string().max(500).optional().default(""),
+  forceRefreshKnowledge: z.boolean().optional().default(false),
 });
 
 const dispositionSchema = z.object({
@@ -55,6 +56,7 @@ export function createReviewRoutes(hindsightGateway) {
           encounterId: parsed.encounterId || null,
           clinicianId: req.user.id,
           reviewContext: parsed.reviewContext,
+          forceRefreshKnowledge: parsed.forceRefreshKnowledge,
           hindsightGateway,
         });
 
@@ -135,6 +137,29 @@ export function createReviewRoutes(hindsightGateway) {
           .limit(20);
 
         res.json({ patientId: patient.id, items: alerts.map((a) => a.toJSON()) });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    "/medication-reviews/:reviewId",
+    requireAuth,
+    requireRoles("DOCTOR", "PHARMACIST"),
+    async (req, res, next) => {
+      try {
+        const reviewId = uuidSchema.parse(req.params.reviewId);
+        const review = await MedicationReview.findById(reviewId);
+        if (!review) {
+          throw new ApiError(404, "NOT_FOUND", "Medication review not found");
+        }
+        await assertTenantAccess(req.user, review.hospitalId, "MEDICATION_REVIEW", review.id);
+        res.json({
+          ...review.toJSON(),
+          reviewId: review.id,
+          intelligence: review.intelligenceReport || null,
+        });
       } catch (err) {
         next(err);
       }

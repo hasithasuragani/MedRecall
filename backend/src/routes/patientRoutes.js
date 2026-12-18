@@ -1,5 +1,6 @@
 import express from "express";
 import { z } from "zod";
+import { HindsightGateway } from "../integrations/hindsightClient.js";
 import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
@@ -21,8 +22,13 @@ import {
 import { recordAudit } from "../services/auditService.js";
 import { emitMedicationEvent } from "../services/eventService.js";
 import { normalizeMedicationName } from "../services/medNormalizer.js";
-
-const router = express.Router();
+import { assemblePatientContext } from "../services/patientContextService.js";
+import {
+  getOrGeneratePatientOverview,
+  schedulePatientOverviewRefresh,
+} from "../services/patientOverviewService.js";
+import { parseDateRange, parsePagination } from "../services/validationHelpers.js";
+import { enqueuePatientRecordSync } from "../workers/memorySyncWorker.js";
 
 const uuidParamSchema = z.string().uuid();
 
@@ -77,11 +83,13 @@ const createAllergySchema = z.object({
 
 const CLINICAL_ROLES = ["DOCTOR", "PHARMACIST"];
 
-router.get("/patients", requireAuth, requireRoles(...CLINICAL_ROLES), async (req, res, next) => {
+export function createPatientRoutes(hindsightGateway = new HindsightGateway()) {
+  const router = express.Router();
+
+  router.get("/patients", requireAuth, requireRoles(...CLINICAL_ROLES), async (req, res, next) => {
   try {
     const q = String(req.query.q || "").trim();
-    const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
-    const page = Math.max(Number(req.query.page || 1), 1);
+    const { limit, page } = parsePagination(req.query, { defaultLimit: 25, maxLimit: 100 });
 
     const filter = { hospitalId: req.user.hospitalId, deletedAt: null };
     if (q) {
@@ -138,6 +146,13 @@ router.post("/patients", requireAuth, requireRoles("DOCTOR"), async (req, res, n
       resourceType: "PATIENT",
       resourceId: patient.id,
       outcome: "SUCCESS",
+    });
+
+    schedulePatientOverviewRefresh({
+      hospitalId: req.user.hospitalId,
+      patientId: patient.id,
+      triggeredBy: "PATIENT_CREATED",
+      hindsightGateway,
     });
 
     res.status(201).json(patient);
@@ -245,6 +260,13 @@ router.patch(
         outcome: "SUCCESS",
       });
 
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: patient.id,
+        triggeredBy: "PATIENT_UPDATED",
+        hindsightGateway,
+      });
+
       res.json(patient);
     } catch (err) {
       next(err);
@@ -343,6 +365,17 @@ router.post(
         actorId: req.user.id,
       });
 
+      if (["VERIFIED", "CORRECTED"].includes(allergy.verificationStatus)) {
+        await enqueuePatientRecordSync({
+          hospitalId: req.user.hospitalId,
+          patientId: patient.id,
+          entityType: "ALLERGY",
+          entityId: allergy.id,
+          version: 1,
+          eventType: "RETAIN_PATIENT_ALLERGY",
+        });
+      }
+
       await recordAudit({
         hospitalId: req.user.hospitalId,
         actorId: req.user.id,
@@ -350,6 +383,13 @@ router.post(
         resourceType: "PATIENT_ALLERGY",
         resourceId: allergy.id,
         outcome: "SUCCESS",
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: patient.id,
+        triggeredBy: "ALLERGY_RECORDED",
+        hindsightGateway,
       });
 
       res.status(201).json(allergy);
@@ -372,8 +412,7 @@ router.get(
       }
       await assertTenantAccess(req.user, patient.hospitalId, "PATIENT", patient.id);
 
-      const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 200);
-      const page = Math.max(Number(req.query.page || 1), 1);
+      const { limit, page } = parsePagination(req.query, { defaultLimit: 50, maxLimit: 200 });
       const filter = { hospitalId: req.user.hospitalId, patientId: patient.id };
 
       if (req.query.eventType) {
@@ -382,10 +421,9 @@ router.get(
       if (req.query.medicationId) {
         filter.medicationId = uuidParamSchema.parse(req.query.medicationId);
       }
-      if (req.query.from || req.query.to) {
-        filter.occurredAt = {};
-        if (req.query.from) filter.occurredAt.$gte = new Date(String(req.query.from));
-        if (req.query.to) filter.occurredAt.$lte = new Date(String(req.query.to));
+      const occurredRange = parseDateRange(req.query.from, req.query.to);
+      if (occurredRange) {
+        filter.occurredAt = occurredRange;
       }
 
       const [items, total] = await Promise.all([
@@ -520,4 +558,85 @@ router.get(
   }
 );
 
-export default router;
+  router.get(
+    "/patients/:patientId/context",
+    requireAuth,
+    requireRoles(...CLINICAL_ROLES),
+    async (req, res, next) => {
+      try {
+        const patientId = uuidParamSchema.parse(req.params.patientId);
+        const context = await assemblePatientContext({
+          hospitalId: req.user.hospitalId,
+          patientId,
+        });
+        if (context.notFound) {
+          throw new ApiError(404, "NOT_FOUND", "Patient not found");
+        }
+        if (context.forbiddenTenant) {
+          await assertTenantAccess(req.user, context.forbiddenTenant, "PATIENT", patientId);
+        }
+        res.json(context);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.get(
+    "/patients/:patientId/overview",
+    requireAuth,
+    requireRoles(...CLINICAL_ROLES),
+    async (req, res, next) => {
+      try {
+        const patientId = uuidParamSchema.parse(req.params.patientId);
+        const result = await getOrGeneratePatientOverview({
+          hospitalId: req.user.hospitalId,
+          patientId,
+          actorId: req.user.id,
+          hindsightGateway,
+          forceRefresh: false,
+        });
+        if (result.notFound) {
+          throw new ApiError(404, "NOT_FOUND", "Patient not found");
+        }
+        if (result.forbiddenTenant) {
+          await assertTenantAccess(req.user, result.forbiddenTenant, "PATIENT", patientId);
+        }
+        res.json(result.overview);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  router.post(
+    "/patients/:patientId/overview/refresh",
+    requireAuth,
+    requireRoles(...CLINICAL_ROLES),
+    async (req, res, next) => {
+      try {
+        const patientId = uuidParamSchema.parse(req.params.patientId);
+        const result = await getOrGeneratePatientOverview({
+          hospitalId: req.user.hospitalId,
+          patientId,
+          actorId: req.user.id,
+          hindsightGateway,
+          forceRefresh: true,
+        });
+        if (result.notFound) {
+          throw new ApiError(404, "NOT_FOUND", "Patient not found");
+        }
+        if (result.forbiddenTenant) {
+          await assertTenantAccess(req.user, result.forbiddenTenant, "PATIENT", patientId);
+        }
+        res.json(result.overview);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  return router;
+}
+
+export default createPatientRoutes();

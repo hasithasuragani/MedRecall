@@ -27,6 +27,9 @@ patientSchema.pre("save", function updateTimestamp(next) {
   next();
 });
 
-patientSchema.index({ hospitalId: 1, patientCode: 1 }, { unique: true });
+patientSchema.index(
+  { hospitalId: 1, patientCode: 1 },
+  { unique: true, partialFilterExpression: { deletedAt: null } }
+);
 
 export const Patient = mongoose.model("Patient", patientSchema);

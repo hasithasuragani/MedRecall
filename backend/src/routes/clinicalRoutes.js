@@ -12,6 +12,9 @@ import {
 } from "../models/index.js";
 import { recordAudit } from "../services/auditService.js";
 import { emitMedicationEvent } from "../services/eventService.js";
+import { schedulePatientOverviewRefresh } from "../services/patientOverviewService.js";
+import { parsePagination } from "../services/validationHelpers.js";
+import { enqueuePatientRecordSync } from "../workers/memorySyncWorker.js";
 import { normalizeMedicationName } from "../services/medNormalizer.js";
 
 const router = express.Router();
@@ -171,11 +174,21 @@ router.get(
   requireRoles("DOCTOR", "PHARMACIST"),
   async (req, res, next) => {
     try {
-      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
-      const page = Math.max(Number(req.query.page || 1), 1);
-      const filter = { hospitalId: req.user.hospitalId };
+      const { limit, page } = parsePagination(req.query, { defaultLimit: 25, maxLimit: 100 });
+      const activePatients = await Patient.find({
+        hospitalId: req.user.hospitalId,
+        deletedAt: null,
+      }).select("_id");
+      const activePatientIds = activePatients.map((p) => p.id);
+      const filter = {
+        hospitalId: req.user.hospitalId,
+        patientId: { $in: activePatientIds },
+      };
 
-      if (req.query.patientId) filter.patientId = uuidSchema.parse(req.query.patientId);
+      if (req.query.patientId) {
+        const reqPid = uuidSchema.parse(req.query.patientId);
+        filter.patientId = activePatientIds.includes(reqPid) ? reqPid : "__none__";
+      }
       if (req.query.encounterId) filter.encounterId = uuidSchema.parse(req.query.encounterId);
       if (req.query.status) filter.status = z.enum(PRESCRIPTION_STATUSES).parse(req.query.status);
 
@@ -227,6 +240,11 @@ router.post("/prescriptions", requireAuth, requireRoles("DOCTOR"), async (req, r
     }
     await assertTenantAccess(req.user, encounter.hospitalId, "ENCOUNTER", encounter.id);
 
+    const activePatient = await Patient.findOne({ _id: encounter.patientId, deletedAt: null });
+    if (!activePatient) {
+      throw new ApiError(404, "NOT_FOUND", "Patient not found or archived");
+    }
+
     if (!medication) {
       throw new ApiError(404, "NOT_FOUND", "Medication not found");
     }
@@ -276,6 +294,15 @@ router.post("/prescriptions", requireAuth, requireRoles("DOCTOR"), async (req, r
       occurredAt: prescription.startAt,
     });
 
+    await enqueuePatientRecordSync({
+      hospitalId: req.user.hospitalId,
+      patientId: encounter.patientId,
+      entityType: "PRESCRIPTION",
+      entityId: prescription.id,
+      version: prescription.version,
+      eventType: "RETAIN_PATIENT_PRESCRIPTION",
+    });
+
     await recordAudit({
       hospitalId: req.user.hospitalId,
       actorId: req.user.id,
@@ -283,6 +310,12 @@ router.post("/prescriptions", requireAuth, requireRoles("DOCTOR"), async (req, r
       resourceType: "PRESCRIPTION",
       resourceId: prescription.id,
       outcome: "SUCCESS",
+    });
+
+    schedulePatientOverviewRefresh({
+      hospitalId: req.user.hospitalId,
+      patientId: encounter.patientId,
+      triggeredBy: "PRESCRIPTION_CREATED",
     });
 
     res.status(201).json(prescription);
@@ -308,6 +341,10 @@ router.patch(
 
       const encounter = await Encounter.findById(rx.encounterId);
       const patientId = rx.patientId || encounter?.patientId;
+      const activePatient = await Patient.findOne({ _id: patientId, deletedAt: null });
+      if (!activePatient) {
+        throw new ApiError(404, "NOT_FOUND", "Patient not found or archived");
+      }
       const med = await Medication.findById(rx.medicationId);
 
       const prevDose = rx.doseValue;
@@ -359,6 +396,15 @@ router.patch(
         metadata: { version: rx.version, previousDose: prevDose, newDose: rx.doseValue },
       });
 
+      await enqueuePatientRecordSync({
+        hospitalId: rx.hospitalId,
+        patientId,
+        entityType: "PRESCRIPTION",
+        entityId: rx.id,
+        version: rx.version,
+        eventType: "RETAIN_PATIENT_PRESCRIPTION",
+      });
+
       await recordAudit({
         hospitalId: rx.hospitalId,
         actorId: req.user.id,
@@ -367,6 +413,12 @@ router.patch(
         resourceId: rx.id,
         outcome: "SUCCESS",
         metadata: { version: rx.version, changeType },
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: rx.hospitalId,
+        patientId,
+        triggeredBy: "PRESCRIPTION_UPDATED",
       });
 
       res.json(rx);
@@ -393,6 +445,10 @@ router.post(
 
       const encounter = await Encounter.findById(rx.encounterId);
       const patientId = rx.patientId || encounter?.patientId;
+      const activePatient = await Patient.findOne({ _id: patientId, deletedAt: null });
+      if (!activePatient) {
+        throw new ApiError(404, "NOT_FOUND", "Patient not found or archived");
+      }
       const med = await Medication.findById(rx.medicationId);
 
       rx.patientId = patientId;
@@ -431,6 +487,15 @@ router.post(
         occurredAt: rx.endAt,
       });
 
+      await enqueuePatientRecordSync({
+        hospitalId: rx.hospitalId,
+        patientId,
+        entityType: "PRESCRIPTION",
+        entityId: rx.id,
+        version: rx.version,
+        eventType: "RETAIN_PATIENT_PRESCRIPTION",
+      });
+
       await recordAudit({
         hospitalId: rx.hospitalId,
         actorId: req.user.id,
@@ -439,6 +504,12 @@ router.post(
         resourceId: rx.id,
         outcome: "SUCCESS",
         metadata: { version: rx.version },
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: rx.hospitalId,
+        patientId,
+        triggeredBy: "PRESCRIPTION_DISCONTINUED",
       });
 
       res.json(rx);

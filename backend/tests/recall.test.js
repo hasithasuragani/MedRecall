@@ -317,4 +317,114 @@ describe("Module 3: Hindsight Memory, Outbox Sync, and Medication Review Recall"
       globalThis.fetch = realFetch;
     }
   });
+
+  it("enforces tag isolation, string metadata, documents DELETE, and Reflect based_on.memories parsing in shared bank mode", async () => {
+    const { HindsightGateway } = await import("../src/integrations/hindsightClient.js");
+    const calls = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts = {}) => {
+      calls.push({ url, method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null });
+      if (url.endsWith("/memories") && opts.method === "POST") {
+        return new Response(JSON.stringify({ success: true, bank_id: "medrecall", items_count: 1 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/memories/recall")) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                text: "Patient p1 rash on Amoxicillin",
+                document_id: "t_t1_p_p1_inc1_v2",
+                tags: ["tenant:t1", "patient:p1", "scope:patient"],
+                metadata: { tenant_id: "t1", patient_id: "p1", source_incident_id: "inc1" },
+                scores: { final: 0.91 },
+              },
+              {
+                text: "Cross-patient item that must be filtered client-side",
+                document_id: "t_t1_p_p2_inc2_v1",
+                tags: ["tenant:t1", "patient:p2", "scope:patient"],
+                metadata: { tenant_id: "t1", patient_id: "p2", source_incident_id: "inc2" },
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/reflect")) {
+        return new Response(
+          JSON.stringify({
+            text: "Suspected Amoxicillin skin rash documented.",
+            based_on: {
+              memories: [
+                {
+                  id: "f1",
+                  type: "world",
+                  text: "Patient p1 rash",
+                  document_id: "t_t1_p_p1_inc1_v2",
+                  tags: ["tenant:t1", "patient:p1", "scope:patient"],
+                  metadata: { tenant_id: "t1", patient_id: "p1", source_incident_id: "inc1" },
+                },
+                {
+                  id: "f2",
+                  type: "world",
+                  text: "Leak item",
+                  document_id: "t_t1_p_p2_inc2_v1",
+                  tags: ["tenant:t1", "patient:p2", "scope:patient"],
+                  metadata: { tenant_id: "t1", patient_id: "p2", source_incident_id: "inc2" },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    try {
+      const gw = new HindsightGateway({
+        baseUrl: "https://api.hindsight.ai",
+        apiKey: "test-key",
+        bankId: "medrecall",
+      });
+      await gw.reconcilePatientMemory("t1", "p1", {
+        documentId: "inc1_v2",
+        content: "Verified Amoxicillin rash",
+        metadata: { schema_version: 2, source_incident_id: "inc1" },
+        supersededDocumentIds: ["inc1_v1"],
+      });
+
+      const deleteCall = calls.find((c) => c.method === "DELETE");
+      expect(deleteCall.url).toContain("/v1/default/banks/medrecall/documents/t_t1_p_p1_inc1_v1");
+
+      const retainCall = calls.find((c) => c.method === "POST" && c.url.endsWith("/memories"));
+      expect(retainCall.body.items[0].tags).toEqual(["tenant:t1", "patient:p1", "scope:patient"]);
+      expect(retainCall.body.items[0].metadata.schema_version).toBe("2");
+      expect(retainCall.body.items[0].metadata.reconciled).toBe("true");
+
+      const recallRes = await gw.recallPatient("t1", "p1", {
+        query: "Amoxicillin",
+        activeIngredient: "amoxicillin",
+      });
+      expect(recallRes.memoryStatus).toBe("SUCCESS");
+      expect(recallRes.items).toHaveLength(1);
+      expect(recallRes.items[0].documentId).toBe("inc1_v2");
+
+      const recallCall = calls.find((c) => c.url.endsWith("/memories/recall"));
+      expect(recallCall.body.tags_match).toBe("all_strict");
+      expect(recallCall.body.tags).toEqual(["tenant:t1", "patient:p1", "scope:patient"]);
+
+      const reflectRes = await gw.reflectPatient("t1", "p1", { query: "Summarize Amoxicillin" });
+      expect(reflectRes.status).toBe("ok");
+      expect(reflectRes.basedOn).toHaveLength(1);
+      expect(reflectRes.basedOn[0].document_id).toBe("inc1_v2");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });

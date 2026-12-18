@@ -10,6 +10,7 @@ import type { IncidentItem, Patient, Prescription } from "@/lib/types";
 
 interface IncidentDirectoryRow extends Omit<IncidentItem, "patientId"> {
   patientId: string;
+  createdAt?: string;
   patient?: { id: string; patientCode: string; displayName: string } | null;
 }
 
@@ -343,7 +344,7 @@ export function IncidentsDirectoryPage({
                       <VerificationBadge status={inc.verificationStatus} />
                     </td>
                     <td className="whitespace-nowrap px-3 py-3 text-right text-ink-2 tabular-nums">
-                      {formatDate(inc.occurredAt)}
+                      {formatDate(inc.occurredAt || inc.createdAt)}
                     </td>
                     <td className="whitespace-nowrap px-5 py-3 text-right">
                       <Link
@@ -368,13 +369,17 @@ export function MedicationHistoryDirectoryPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (q: string) => {
     setLoading(true);
+    setError(null);
     try {
       const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
       const res = await apiRequest<{ items: Patient[] }>(`/patients${qs}`);
       setPatients(res.items);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.message : "Failed to load patient directory");
     } finally {
       setLoading(false);
     }
@@ -392,6 +397,12 @@ export function MedicationHistoryDirectoryPage() {
           Select an authorised patient to inspect their longitudinal prescription versions, events, and outcomes.
         </p>
       </div>
+
+      {error && (
+        <div role="alert" className="rounded-control border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+          {error}
+        </div>
+      )}
 
       <form
         onSubmit={(e) => {

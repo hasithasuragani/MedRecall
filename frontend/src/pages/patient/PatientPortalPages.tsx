@@ -352,9 +352,9 @@ export function PatientProfilePage() {
 
         {error && <div role="alert" className="rounded-control border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
 
-        {!data ? (
+        {!error && !data ? (
           <Card className="p-6"><SkeletonRows rows={6} /></Card>
-        ) : (
+        ) : data ? (
           <div className="grid gap-6 lg:grid-cols-2">
             <Card className="p-6">
               <h2 className="text-base">Patient identity &amp; contact</h2>
@@ -402,7 +402,7 @@ export function PatientProfilePage() {
               </div>
             </Card>
           </div>
-        )}
+        ) : null}
       </div>
     </PatientLinkGate>
   );
@@ -572,11 +572,11 @@ export function PatientTimelinePage() {
           </p>
         </div>
         {error && <div role="alert" className="rounded-control border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
-        {!timeline ? (
+        {!error && !timeline ? (
           <Card className="p-6"><SkeletonRows rows={6} /></Card>
-        ) : (
+        ) : timeline ? (
           <JourneyTimeline timeline={timeline} />
-        )}
+        ) : null}
       </div>
     </PatientLinkGate>
   );

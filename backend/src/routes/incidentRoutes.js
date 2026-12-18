@@ -1,6 +1,5 @@
 import express from "express";
 import { z } from "zod";
-import { patientBankId } from "../integrations/hindsightClient.js";
 import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
@@ -12,7 +11,6 @@ import {
   Intervention,
   Medication,
   MedicationIncident,
-  MemoryBank,
   MemorySync,
   OUTCOME_STATUSES,
   Outcome,
@@ -24,6 +22,9 @@ import {
 } from "../models/index.js";
 import { recordAudit } from "../services/auditService.js";
 import { emitMedicationEvent } from "../services/eventService.js";
+import { schedulePatientOverviewRefresh } from "../services/patientOverviewService.js";
+import { parseDateRange, parsePagination } from "../services/validationHelpers.js";
+import { enqueueIncidentSync } from "../workers/memorySyncWorker.js";
 
 const router = express.Router();
 
@@ -71,32 +72,29 @@ const createOutcomeSchema = z.object({
   verificationStatus: z.enum(["PENDING_REVIEW", "VERIFIED"]).optional().default("VERIFIED"),
 });
 
-async function ensurePatientMemoryBank(hospitalId, patientId) {
-  let bank = await MemoryBank.findOne({ hospitalId, scope: "PATIENT", patientId });
-  if (!bank) {
-    bank = await MemoryBank.create({
-      hospitalId,
-      scope: "PATIENT",
-      patientId,
-      hindsightBankRef: patientBankId(hospitalId, patientId),
-      status: "ACTIVE",
-    });
-  }
-  return bank;
-}
-
 router.get(
   "/incidents",
   requireAuth,
   requireRoles("DOCTOR", "PHARMACIST"),
   async (req, res, next) => {
     try {
-      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
-      const page = Math.max(Number(req.query.page || 1), 1);
-      const filter = { hospitalId: req.user.hospitalId, deletedAt: null };
+      const { limit, page } = parsePagination(req.query, { defaultLimit: 25, maxLimit: 100 });
+      const activePatients = await Patient.find({
+        hospitalId: req.user.hospitalId,
+        deletedAt: null,
+      }).select("_id");
+      const activePatientIds = activePatients.map((p) => p.id);
+      const filter = {
+        hospitalId: req.user.hospitalId,
+        deletedAt: null,
+        patientId: { $in: activePatientIds },
+      };
 
       if (req.query.patientId) {
-        filter.patientId = uuidSchema.parse(req.query.patientId);
+        const requestedPatientId = uuidSchema.parse(req.query.patientId);
+        filter.patientId = activePatientIds.includes(requestedPatientId)
+          ? requestedPatientId
+          : "__none__";
       }
       if (req.query.verificationStatus) {
         filter.verificationStatus = z.enum(VERIFICATION_STATUSES).parse(req.query.verificationStatus);
@@ -107,10 +105,9 @@ router.get(
       if (req.query.severity) {
         filter.severity = z.enum(SEVERITIES).parse(req.query.severity);
       }
-      if (req.query.from || req.query.to) {
-        filter.occurredAt = {};
-        if (req.query.from) filter.occurredAt.$gte = new Date(String(req.query.from));
-        if (req.query.to) filter.occurredAt.$lte = new Date(String(req.query.to));
+      const occurredRange = parseDateRange(req.query.from, req.query.to);
+      if (occurredRange) {
+        filter.occurredAt = occurredRange;
       }
 
       const [items, total] = await Promise.all([
@@ -346,26 +343,12 @@ router.post(
 
       let memorySyncStatus = "NOT_ELIGIBLE";
       if (parsed.decision === "VERIFIED" || parsed.decision === "CORRECTED") {
-        const bank = await ensurePatientMemoryBank(req.user.hospitalId, incident.patientId);
         const eventType = wasVerified ? "RECONCILE_EXPERIENCE" : "RETAIN_EXPERIENCE";
-        const syncStatus = wasVerified ? "RECONCILIATION_REQUIRED" : "PENDING";
-        const idempotencyKey = `${incident.id}:v${incident.version}:${eventType}`;
-
-        const sync = await MemorySync.findOneAndUpdate(
-          { idempotencyKey },
-          {
-            $setOnInsert: {
-              hospitalId: req.user.hospitalId,
-              incidentId: incident.id,
-              bankId: bank.id,
-              eventType,
-              idempotencyKey,
-              status: syncStatus,
-              attempts: 0,
-            },
-          },
-          { upsert: true, new: true }
-        );
+        const sync = await enqueueIncidentSync({
+          incident,
+          eventType,
+          syncStatus: wasVerified ? "RECONCILIATION_REQUIRED" : "PENDING",
+        });
         memorySyncStatus = sync.status;
 
         await emitMedicationEvent({
@@ -388,6 +371,12 @@ router.post(
         resourceId: incident.id,
         outcome: "SUCCESS",
         metadata: { decision: parsed.decision, version: incident.version },
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: incident.patientId,
+        triggeredBy: "INCIDENT_VERIFIED",
       });
 
       res.json({
@@ -433,6 +422,16 @@ router.post(
         performedAt: new Date(parsed.performedAt),
       });
 
+      if (["VERIFIED", "CORRECTED"].includes(incident.verificationStatus)) {
+        incident.version += 1;
+        await incident.save();
+        await enqueueIncidentSync({
+          incident,
+          eventType: "RECONCILE_EXPERIENCE",
+          syncStatus: "RECONCILIATION_REQUIRED",
+        });
+      }
+
       await emitMedicationEvent({
         hospitalId: req.user.hospitalId,
         patientId: incident.patientId,
@@ -455,6 +454,12 @@ router.post(
         resourceType: "INTERVENTION",
         resourceId: intervention.id,
         outcome: "SUCCESS",
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: incident.patientId,
+        triggeredBy: "INTERVENTION_CREATED",
       });
 
       res.status(201).json(intervention);
@@ -510,6 +515,19 @@ router.post(
         verifiedBy: parsed.verificationStatus === "VERIFIED" ? req.user.id : null,
       });
 
+      if (
+        ["VERIFIED", "CORRECTED"].includes(incident.verificationStatus) &&
+        ["VERIFIED", "CORRECTED"].includes(outcome.verificationStatus)
+      ) {
+        incident.version += 1;
+        await incident.save();
+        await enqueueIncidentSync({
+          incident,
+          eventType: "RECONCILE_EXPERIENCE",
+          syncStatus: "RECONCILIATION_REQUIRED",
+        });
+      }
+
       await emitMedicationEvent({
         hospitalId: req.user.hospitalId,
         patientId: incident.patientId,
@@ -529,6 +547,12 @@ router.post(
         resourceType: "OUTCOME",
         resourceId: outcome.id,
         outcome: "SUCCESS",
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: incident.patientId,
+        triggeredBy: "OUTCOME_APPENDED",
       });
 
       res.status(201).json(outcome);

@@ -158,14 +158,15 @@ export function createAdminRoutes(hindsightGateway) {
         if (parsed.name !== undefined) target.name = parsed.name.trim();
         await target.save();
 
-        if (parsed.isActive === false) {
+        const roleChanged = parsed.role !== undefined && (parsed.role !== prevRole || wasPendingReconciliation);
+        if (parsed.isActive === false || roleChanged) {
           await RefreshToken.updateMany(
             { userId: target.id, revokedAt: null },
             { $set: { revokedAt: new Date() } }
           );
         }
 
-        if (parsed.role !== undefined && (parsed.role !== prevRole || wasPendingReconciliation)) {
+        if (roleChanged) {
           await recordAudit({
             hospitalId: req.user.hospitalId,
             actorId: req.user.id,
@@ -400,6 +401,8 @@ export function createAdminRoutes(hindsightGateway) {
         await assertTenantAccess(req.user, job.hospitalId, "MEMORY_SYNC", job.id);
 
         job.status = "RETRY";
+        job.attempts = 0;
+        job.processingStartedAt = null;
         job.nextRetryAt = new Date();
         job.lastError = null;
         await job.save();

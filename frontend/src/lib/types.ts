@@ -191,6 +191,233 @@ export interface EvidenceItem {
   occurredAt: string;
 }
 
+export type EvidenceSourceCategory =
+  | "VERIFIED_PATIENT_HISTORY"
+  | "PATIENT_REPORTED_UNVERIFIED"
+  | "CLINICIAN_REVIEWED_DOCUMENT"
+  | "OFFICIAL_DRUG_LABELING"
+  | "DRUG_INTERACTION_DATABASE"
+  | "PUBLIC_ADVERSE_EVENT_REPORT"
+  | "PUBLISHED_RESEARCH"
+  | "HINDSIGHT_PATIENT_MEMORY";
+
+export interface MissingInfoItem {
+  field: string;
+  message: string;
+}
+
+export interface PatientContextOverview {
+  id: string;
+  hospitalId: string;
+  patientId: string;
+  status: "READY" | "PARTIAL" | "STALE" | "UNAVAILABLE";
+  stale: boolean;
+  staleReason: string | null;
+  triggeredBy: string;
+  contextVersion: number;
+  hindsightStatus: string;
+  lastGeneratedAt: string;
+  missingInformation: MissingInfoItem[];
+  evidenceSources: Array<{
+    source: string;
+    label: string;
+    status?: string;
+    count?: number;
+  }>;
+  overviewJson: {
+    profileSummary: {
+      patientId: string;
+      patientCode: string;
+      displayName: string;
+      ageYears: number | null;
+      gender: string | null;
+      dateOfBirth: string | null;
+    };
+    recordedConditions: Array<{ id: string; label: string; source: string }>;
+    medicalHistorySummary: string | null;
+    allergies: Array<{
+      id: string;
+      normalizedIngredient: string;
+      reactionDescription: string;
+      severity: Severity;
+      verificationStatus: VerificationStatus;
+      authorityTier?: string;
+      recordedAt: string;
+    }>;
+    activeMedications: Array<{
+      id: string;
+      medicationId: string;
+      medicationName: string;
+      normalizedIngredient: string | null;
+      dose: string;
+      route: string;
+      status: string;
+      startAt: string;
+    }>;
+    previousMedications: Array<{
+      id: string;
+      medicationName: string;
+      status: string;
+      discontinuationReason: string | null;
+    }>;
+    verifiedAdverseExperiences: Array<{
+      id: string;
+      medicationName: string;
+      incidentType: string;
+      severity: Severity;
+      causalityStatus: CausalityStatus;
+      verificationStatus: VerificationStatus;
+      description: string;
+      latestOutcome: string;
+      occurredAt: string;
+    }>;
+    pendingUnverifiedExperiences: Array<{
+      id: string;
+      medicationName: string;
+      incidentType: string;
+      description: string;
+      verificationStatus: VerificationStatus;
+    }>;
+    hindsightMemory: {
+      status: string;
+      recalledCount: number;
+    };
+    missingInformation: MissingInfoItem[];
+  };
+}
+
+export interface ClinicalConsiderationFinding {
+  id: string;
+  category: string;
+  title: string;
+  explanation: string;
+  evidenceSource: EvidenceSourceCategory;
+  sourceRecordId: string | null;
+  sourceUrl: string | null;
+  effectiveDate: string | null;
+  retrievalDate: string;
+  verificationStatus: string;
+  limitations: string;
+  clinicalReviewStatus: string;
+}
+
+export interface IntelligenceReport {
+  medicationIdentification: {
+    medicationId: string;
+    genericName: string;
+    brandName: string | null;
+    normalizedIngredient: string;
+    ingredients: string[];
+    rxCui: string | null;
+    drugClasses: string[];
+    isAmbiguous: boolean;
+    lookupSource: string;
+  };
+  patientSpecificHistory: {
+    demographics: {
+      ageYears: number | null;
+      gender: string | null;
+      hasMedicalHistorySummary: boolean;
+    };
+    recordedConditions: Array<{ id: string; label: string }>;
+    activePrescriptionsCount: number;
+    activeMedications: Array<{
+      id: string;
+      genericName: string;
+      normalizedIngredient: string | null;
+      dose: string;
+    }>;
+    hindsightMemoryStatus: string;
+  };
+  drugInteractionFindings: {
+    providerStatus: string;
+    providerNote: string;
+    activeConcurrentPrescriptionsCount: number;
+    databaseInteractions: Array<{
+      title: string;
+      interactingDrug: string | null;
+      severity: string;
+      explanation: string;
+      evidenceSource: EvidenceSourceCategory;
+      sourceRecordId: string | null;
+      sourceUrl: string | null;
+    }>;
+    labelSectionInteractions: Array<{
+      title: string;
+      interactingPrescriptionId: string;
+      interactingMedication: string;
+      interactingIngredient: string;
+      explanation: string;
+      evidenceSource: EvidenceSourceCategory;
+      sourceRecordId: string | null;
+      sourceUrl: string | null;
+      effectiveDate: string | null;
+    }>;
+  };
+  contraindicationsAndWarnings: {
+    status: string;
+    labels: Array<{
+      splSetId: string | null;
+      effectiveDate: string | null;
+      sourceUrl: string | null;
+      boxedWarning: string | null;
+      contraindications: string | null;
+      warningsAndPrecautions: string | null;
+      specificPopulations?: {
+        pregnancy: string | null;
+        pediatricUse: string | null;
+        geriatricUse: string | null;
+        renalOrHepatic: string | null;
+      };
+    }>;
+    dailyMedEntries: Array<{
+      splSetId: string | null;
+      title: string;
+      publishedDate: string | null;
+      sourceUrl: string | null;
+    }>;
+  };
+  adverseEffectEvidence: {
+    officialLabelReactions: Array<{
+      splSetId: string | null;
+      adverseReactions: string | null;
+      sourceUrl: string | null;
+    }>;
+    faersSignals: {
+      status: string;
+      topReportedReactions: Array<{
+        reactionTerm: string;
+        spontaneousReportCount: number;
+      }>;
+      metaLastUpdated: string | null;
+      sourceUrl: string | null;
+      limitation: string;
+    };
+    siderEvaluation?: {
+      status: string;
+      note: string | null;
+      findings: Array<{ ingredient: string; sideEffectTerm: string }>;
+    };
+  };
+  missingInformation: MissingInfoItem[];
+  evidenceSources: Array<{
+    evidenceSource: EvidenceSourceCategory;
+    sourceRecordId: string | null;
+    sourceUrl: string | null;
+    effectiveDate: string | null;
+    retrievalDate: string;
+  }>;
+  clinicalConsiderations: ClinicalConsiderationFinding[];
+  dataAvailabilityAndLimitations: {
+    hindsightStatus: string;
+    knowledgeProviders: Record<
+      string,
+      { status: string; stale?: boolean; errorDetail?: string | null; note?: string | null }
+    >;
+    limitations: string[];
+  };
+}
+
 export interface MedicationReviewResult {
   reviewId: string;
   patientId: string;
@@ -202,6 +429,7 @@ export interface MedicationReviewResult {
   allergies?: PatientAllergyRecord[];
   unverifiedCandidates?: EvidenceItem[];
   limitations: string[];
+  intelligence?: IntelligenceReport | null;
   disposition: string;
   recallLatencyMs: number;
   createdAt: string;

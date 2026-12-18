@@ -50,6 +50,16 @@ const loginLimiter = rateLimit({
   },
 });
 
+const tokenSensitivityLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: env.nodeEnv === "test" ? 1000 : 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, _res, next) => {
+    next(new ApiError(429, "RATE_LIMITED", "Too many authentication token requests; try again shortly"));
+  },
+});
+
 function serializeAuthUser(user, hospital) {
   return {
     id: user.id,
@@ -311,16 +321,18 @@ export function createAuthRoutes(googleOAuthService = new GoogleOAuthService()) 
     }
   });
 
-  router.post("/auth/refresh", async (req, res, next) => {
+  router.post("/auth/refresh", tokenSensitivityLimiter, async (req, res, next) => {
     try {
       const parsed = refreshSchema.parse(req.body);
       const payload = verifyRefreshToken(parsed.refreshToken);
-      const tokenRecord = await RefreshToken.findOne({
-        tokenHash: hashToken(parsed.refreshToken),
+      const now = new Date();
+      const tokenHash = hashToken(parsed.refreshToken);
+      const existingRecord = await RefreshToken.findOne({
+        tokenHash,
         userId: payload.sub,
         revokedAt: null,
       });
-      if (!tokenRecord || tokenRecord.expiresAt < new Date()) {
+      if (!existingRecord || existingRecord.expiresAt < now) {
         throw new ApiError(401, "INVALID_TOKEN", "Refresh session revoked or expired");
       }
 
@@ -335,9 +347,23 @@ export function createAuthRoutes(googleOAuthService = new GoogleOAuthService()) 
         throw new ApiError(401, "INVALID_TOKEN", "Account unavailable for token refresh");
       }
 
+      // Rotate refresh token atomically so replay of the old token is rejected.
+      const consumed = await RefreshToken.findOneAndUpdate(
+        { _id: existingRecord.id, revokedAt: null },
+        { $set: { revokedAt: now } },
+        { new: true }
+      );
+      if (!consumed) {
+        throw new ApiError(401, "INVALID_TOKEN", "Refresh session already rotated or revoked");
+      }
+
       const accessToken = signAccessToken(user);
+      const refreshToken = signRefreshToken(user);
+      await persistRefreshToken(user, refreshToken);
+
       res.json({
         accessToken,
+        refreshToken,
         tokenType: "Bearer",
       });
     } catch (err) {
@@ -345,27 +371,69 @@ export function createAuthRoutes(googleOAuthService = new GoogleOAuthService()) 
     }
   });
 
-  router.post("/auth/logout", requireAuth, async (req, res, next) => {
+  router.post("/auth/logout", async (req, res, next) => {
     try {
       const parsed = logoutSchema.parse(req.body || {});
-      if (parsed.refreshToken) {
-        await RefreshToken.updateMany(
-          { userId: req.user.id, tokenHash: hashToken(parsed.refreshToken), revokedAt: null },
-          { $set: { revokedAt: new Date() } }
-        );
-      } else {
-        await RefreshToken.updateMany(
-          { userId: req.user.id, revokedAt: null },
-          { $set: { revokedAt: new Date() } }
-        );
+      const authHeader = req.header("Authorization") || "";
+      const hasBearer = authHeader.startsWith("Bearer ");
+
+      if (hasBearer) {
+        try {
+          await new Promise((resolve, reject) => {
+            requireAuth(req, res, (err) => (err ? reject(err) : resolve()));
+          });
+        } catch (authErr) {
+          // If the access token is expired, allow explicit refreshToken-authenticated logout.
+          if (!parsed.refreshToken) {
+            throw authErr;
+          }
+        }
       }
 
+      if (req.user) {
+        if (parsed.refreshToken) {
+          await RefreshToken.updateMany(
+            { userId: req.user.id, tokenHash: hashToken(parsed.refreshToken), revokedAt: null },
+            { $set: { revokedAt: new Date() } }
+          );
+        } else {
+          await RefreshToken.updateMany(
+            { userId: req.user.id, revokedAt: null },
+            { $set: { revokedAt: new Date() } }
+          );
+        }
+
+        await recordAudit({
+          hospitalId: req.user.hospitalId,
+          actorId: req.user.id,
+          action: "AUTH_LOGOUT",
+          resourceType: "USER",
+          resourceId: req.user.id,
+          outcome: "SUCCESS",
+        });
+
+        return res.json({ status: "logged_out" });
+      }
+
+      if (!parsed.refreshToken) {
+        throw new ApiError(401, "UNAUTHENTICATED", "Authentication required");
+      }
+
+      const refreshPayload = verifyRefreshToken(parsed.refreshToken);
+      await RefreshToken.updateMany(
+        {
+          userId: refreshPayload.sub,
+          tokenHash: hashToken(parsed.refreshToken),
+          revokedAt: null,
+        },
+        { $set: { revokedAt: new Date() } }
+      );
       await recordAudit({
-        hospitalId: req.user.hospitalId,
-        actorId: req.user.id,
+        hospitalId: refreshPayload.hospitalId || null,
+        actorId: refreshPayload.sub,
         action: "AUTH_LOGOUT",
         resourceType: "USER",
-        resourceId: req.user.id,
+        resourceId: refreshPayload.sub,
         outcome: "SUCCESS",
       });
 
@@ -375,7 +443,7 @@ export function createAuthRoutes(googleOAuthService = new GoogleOAuthService()) 
     }
   });
 
-  router.post("/auth/change-password", requireAuth, async (req, res, next) => {
+  router.post("/auth/change-password", requireAuth, tokenSensitivityLimiter, async (req, res, next) => {
     try {
       const parsed = changePasswordSchema.parse(req.body);
       const user = await User.findById(req.user.id);

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { AlertTriangle, Info, ShieldAlert, XCircle } from "lucide-react";
 import { RecallMarker } from "@/components/brand";
+import { IntelligenceDetailsSection } from "@/components/IntelligencePanels";
 import { DrawnMarker } from "@/components/review/DrawnMarker";
 import { EvidenceItem } from "@/components/review/EvidenceItem";
 import { humanize, humanizeCodes } from "@/lib/format";
@@ -150,6 +151,8 @@ export function AlertCard({ review, onDispositionChange }: AlertCardProps) {
           </ul>
         </div>
       </div>
+
+      {review.intelligence && <IntelligenceDetailsSection intelligence={review.intelligence} />}
 
       {onDispositionChange && (
         <div

@@ -45,6 +45,35 @@ export function errorHandler(err, _req, res, _next) {
       .json(errorPayload("VALIDATION_ERROR", "Database validation failed", err.errors));
   }
 
+  if (err?.name === "MulterError") {
+    if (err.code === "LIMIT_FILE_SIZE") {
+      return res
+        .status(413)
+        .json(errorPayload("FILE_TOO_LARGE", "Uploaded file exceeds maximum allowed size"));
+    }
+    return res
+      .status(400)
+      .json(errorPayload("UPLOAD_ERROR", err.message || "File upload failed"));
+  }
+
+  if (err?.name === "CastError") {
+    return res
+      .status(400)
+      .json(errorPayload("INVALID_ID", "Malformed identifier provided"));
+  }
+
+  if (err?.code === 11000) {
+    return res
+      .status(409)
+      .json(errorPayload("DUPLICATE_CONFLICT", "A conflicting record already exists"));
+  }
+
+  if (err instanceof RangeError) {
+    return res
+      .status(400)
+      .json(errorPayload("VALIDATION_ERROR", "Invalid date or numeric range"));
+  }
+
   logger.error("Unhandled server error", { error: err?.message || "Unknown error" });
   return res
     .status(500)

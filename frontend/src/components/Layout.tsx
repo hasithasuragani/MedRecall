@@ -51,6 +51,7 @@ const NAV_BY_ROLE: Record<Role, NavItem[]> = {
     { to: "/pharmacist/prescriptions", label: "Prescriptions", icon: Pill },
     { to: "/pharmacist/medication-history", label: "Medication History", icon: History },
     { to: "/pharmacist/incidents", label: "Medication Incidents", icon: AlertTriangle },
+    { to: "/documents", label: "Documents", icon: FileText },
     { to: "/patients", label: "Patient Search", icon: Search, end: true },
     { to: "/profile", label: "My Profile", icon: UserCheck },
   ],

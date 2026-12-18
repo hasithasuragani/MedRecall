@@ -7,7 +7,6 @@ import multer from "multer";
 import { v4 as uuidv4 } from "uuid";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { patientBankId } from "../integrations/hindsightClient.js";
 import { assertTenantAccess, requireAuth, requireRoles } from "../middleware/auth.js";
 import { ApiError } from "../middleware/errorHandler.js";
 import {
@@ -19,8 +18,6 @@ import {
   INCIDENT_TYPES,
   Intervention,
   MedicationIncident,
-  MemoryBank,
-  MemorySync,
   OUTCOME_STATUSES,
   Outcome,
   Patient,
@@ -33,6 +30,8 @@ import {
   extractTextFromBuffer,
   validateUploadedFile,
 } from "../services/extractorService.js";
+import { schedulePatientOverviewRefresh } from "../services/patientOverviewService.js";
+import { enqueueIncidentSync } from "../workers/memorySyncWorker.js";
 
 const router = express.Router();
 const uuidSchema = z.string().uuid();
@@ -73,9 +72,18 @@ router.get(
   requireRoles("DOCTOR", "PHARMACIST"),
   async (req, res, next) => {
     try {
-      const filter = { hospitalId: req.user.hospitalId };
+      const activePatients = await Patient.find({
+        hospitalId: req.user.hospitalId,
+        deletedAt: null,
+      }).select("_id");
+      const activePatientIds = activePatients.map((p) => p.id);
+      const filter = {
+        hospitalId: req.user.hospitalId,
+        patientId: { $in: activePatientIds },
+      };
       if (req.query.patientId) {
-        filter.patientId = uuidSchema.parse(req.query.patientId);
+        const requestedId = uuidSchema.parse(req.query.patientId);
+        filter.patientId = activePatientIds.includes(requestedId) ? requestedId : "__none__";
       }
       const docs = await Document.find(filter).sort({ createdAt: -1 }).limit(50);
       res.json({ items: docs.map((d) => d.toJSON()) });
@@ -196,6 +204,11 @@ router.get(
       }
       await assertTenantAccess(req.user, document.hospitalId, "DOCUMENT", document.id);
 
+      const patient = await Patient.findOne({ _id: document.patientId, deletedAt: null });
+      if (!patient) {
+        throw new ApiError(404, "NOT_FOUND", "Associated patient not found or archived");
+      }
+
       const extraction = await DocumentExtraction.findOne({ documentId: document.id }).sort({
         createdAt: -1,
       });
@@ -274,6 +287,11 @@ router.post(
         throw new ApiError(404, "NOT_FOUND", "Document not found");
       }
       await assertTenantAccess(req.user, document.hospitalId, "DOCUMENT", document.id);
+
+      const patient = await Patient.findOne({ _id: document.patientId, deletedAt: null });
+      if (!patient) {
+        throw new ApiError(404, "NOT_FOUND", "Associated patient not found or archived");
+      }
 
       const extraction = await DocumentExtraction.findOne({ documentId: document.id }).sort({
         createdAt: -1,
@@ -380,37 +398,11 @@ router.post(
         await extraction.save();
       }
 
-      let bank = await MemoryBank.findOne({
-        hospitalId: req.user.hospitalId,
-        scope: "PATIENT",
-        patientId: document.patientId,
+      const sync = await enqueueIncidentSync({
+        incident,
+        eventType: "RETAIN_EXPERIENCE",
+        syncStatus: "PENDING",
       });
-      if (!bank) {
-        bank = await MemoryBank.create({
-          hospitalId: req.user.hospitalId,
-          scope: "PATIENT",
-          patientId: document.patientId,
-          hindsightBankRef: patientBankId(req.user.hospitalId, document.patientId),
-          status: "ACTIVE",
-        });
-      }
-
-      const idempotencyKey = `${incident.id}:v${incident.version}:RETAIN_EXPERIENCE`;
-      const sync = await MemorySync.findOneAndUpdate(
-        { idempotencyKey },
-        {
-          $setOnInsert: {
-            hospitalId: req.user.hospitalId,
-            incidentId: incident.id,
-            bankId: bank.id,
-            eventType: "RETAIN_EXPERIENCE",
-            idempotencyKey,
-            status: "PENDING",
-            attempts: 0,
-          },
-        },
-        { upsert: true, new: true }
-      );
 
       await recordAudit({
         hospitalId: req.user.hospitalId,
@@ -433,6 +425,12 @@ router.post(
         reportedSource: "DOCUMENT_EXTRACTED",
         actorId: req.user.id,
         occurredAt: incident.occurredAt,
+      });
+
+      schedulePatientOverviewRefresh({
+        hospitalId: req.user.hospitalId,
+        patientId: document.patientId,
+        triggeredBy: "DOCUMENT_APPROVED",
       });
 
       return res.json({

@@ -62,6 +62,16 @@ const patientUploadLimiter = rateLimit({
   },
 });
 
+const patientLinkLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: env.nodeEnv === "test" ? 1000 : 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (_req, _res, next) => {
+    next(new ApiError(429, "RATE_LIMITED", "Too many patient linking attempts; try again shortly"));
+  },
+});
+
 const onboardingSchema = z.object({
   displayName: z.string().min(2).max(200),
   dateOfBirth: z
@@ -193,7 +203,7 @@ router.get("/patient/me", requireAuth, requireRoles("PATIENT"), async (req, res,
   }
 });
 
-router.post("/patient/onboarding", requireAuth, requireRoles("PATIENT"), async (req, res, next) => {
+router.post("/patient/onboarding", requireAuth, requireRoles("PATIENT"), patientLinkLimiter, async (req, res, next) => {
   try {
     const parsed = onboardingSchema.parse(req.body);
     const user = await User.findById(req.user.id);
@@ -241,7 +251,7 @@ router.post("/patient/onboarding", requireAuth, requireRoles("PATIENT"), async (
   }
 });
 
-router.post("/patient/link-record", requireAuth, requireRoles("PATIENT"), async (req, res, next) => {
+router.post("/patient/link-record", requireAuth, requireRoles("PATIENT"), patientLinkLimiter, async (req, res, next) => {
   try {
     const parsed = linkRecordSchema.parse(req.body);
     const user = await User.findById(req.user.id);
@@ -309,7 +319,15 @@ router.post("/patient/link-record", requireAuth, requireRoles("PATIENT"), async 
     }
 
     user.patientId = patient.id;
-    await user.save();
+    try {
+      await user.save();
+    } catch (saveErr) {
+      await PatientLinkToken.updateOne(
+        { _id: consumed.id, usedByUserId: user.id },
+        { $set: { usedAt: null, usedByUserId: null } }
+      );
+      throw saveErr;
+    }
 
     await recordAudit({
       hospitalId: user.hospitalId,
@@ -719,6 +737,7 @@ router.post(
           hospitalId: patient.hospitalId,
           patientId: patient.id,
           clinicianId: null,
+          encounterOrigin: "PATIENT_SELF_REPORT",
           department: "Patient Portal Self-Report",
           startedAt: parsed.occurredAt ? new Date(parsed.occurredAt) : new Date(),
         });

@@ -15,6 +15,9 @@ const medicationReviewSchema = new mongoose.Schema(
     summary: { type: String, required: true },
     evidence: { type: [mongoose.Schema.Types.Mixed], default: [] },
     limitations: { type: [String], default: [] },
+    intelligenceReport: { type: mongoose.Schema.Types.Mixed, default: null },
+    evidenceSources: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    missingInformation: { type: [mongoose.Schema.Types.Mixed], default: [] },
     disposition: {
       type: String,
       enum: ["PENDING", "ACKNOWLEDGED", "ALTERNATIVE_CONSIDERED", "PROCEEDED_WITH_MONITORING", "DEFERRED"],
