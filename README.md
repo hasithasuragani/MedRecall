@@ -1,74 +1,205 @@
-# MedRecall — Medication Safety Intelligence (MERN Stack)
+# MedRecall — Outcome-Aware Medication Safety Intelligence
 
-Outcome-aware medication safety intelligence prototype built on the **MERN stack** (MongoDB + Mongoose, Express.js, React + Vite + Tailwind CSS, Node.js) with **Hindsight** as the long-term contextual memory layer.
+> **Every medication experience should inform the next decision.**
 
-> **Clinical Boundary & Disclaimer:** Clinical information-support prototype for **synthetic/demo data only**. MedRecall does not diagnose, prescribe, determine causality, or replace clinician judgement.
+**MedRecall** is an outcome-aware clinical memory and medication safety intelligence prototype built on the **MERN stack** (MongoDB + Mongoose, Express.js, React 19 + Vite + TypeScript + Tailwind CSS, Node.js) with **Hindsight** as a long-term contextual memory layer.
 
-## Architecture & Folders
+It preserves the connected story of a patient's medication experiences—what was prescribed, what reaction occurred, why therapy changed, what intervention was performed, and what follow-up outcome was documented—and brings **evidence-verified, source-linked history** back into the prescribing workflow right before the next medication order.
 
-- `backend/` — Node.js + Express REST API (`/api/v1`), Mongoose models & schema versioning, JWT + refresh-session revocation & RBAC, medication normalization, versioned prescription history, longitudinal medication events ledger, structured allergies, evidence-verified recall & Hindsight Reflect claim verifier, PDF/TXT document extraction & clinician approval gate, private file streaming, de-identified institutional pattern analytics, Hindsight adapter, background outbox sync worker, Vitest suite
-- `frontend/` — React 19 + Vite + TypeScript + Tailwind CSS UI (Dashboard, Patients & Timeline with Prescriptions/Allergies/Events/Incident Corrections, Medication Review Alerts, Documents & Extraction Review + Original File Download, Safety Insights, Admin User Governance & Outbox Sync/Audit Console)
+> **Clinical Boundary & Disclaimer:** MedRecall is a clinical information-support prototype for **synthetic/demo data only**. It does **not** diagnose, prescribe, discontinue medications, determine clinical causality, or replace clinician judgement.
 
-## Environment Variables
+---
 
-Copy `.env.example` to `.env` in `backend/` and `frontend/` (optional for local hackathon development; defaults work out of the box):
+## Why MedRecall?
 
-- **Backend (`backend/.env`)**:
-  - `PORT=8000`
-  - `MONGODB_URI=` (leave empty in development for persistent local WiredTiger MongoDB stored at `MONGODB_LOCAL_DATA_DIR=./.local-mongodb`, or set a local/Atlas `mongodb://...` URI; required in `NODE_ENV=production`)
-  - `MONGODB_LOCAL_DATA_DIR=./.local-mongodb`
-  - `ALLOW_SYNTHETIC_SEED=true` (auto-seeds synthetic demo accounts & patients `P001`–`P004` when running without external `MONGODB_URI`)
-  - `MEMORY_SYNC_INTERVAL_MS=15000` (background outbox polling interval)
-  - `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`
-  - `HINDSIGHT_BASE_URL=http://localhost:8888`, `HINDSIGHT_API_KEY=`, `HINDSIGHT_TIMEOUT_SECONDS=1.5`
-  - `UPLOAD_DIR=./uploads`, `UPLOAD_MAX_BYTES=10485760`
-  - `LLM_API_KEY=`, `LLM_API_BASE_URL=`, `LLM_MODEL=` (optional OpenAI-compatible extractor; deterministic local extractor used as guarded fallback)
-  - `PATTERN_MIN_CASE_THRESHOLD=3`
-  - `CORS_ORIGIN=http://localhost:5173`, `FRONTEND_URL=http://localhost:5173`
-  - `GOOGLE_CLIENT_ID=`, `GOOGLE_CLIENT_SECRET=`, `GOOGLE_CALLBACK_URL=http://localhost:8000/api/v1/auth/google/callback` (optional Google OAuth 2.0 credentials; see [docs/GOOGLE_OAUTH_SETUP.md](docs/GOOGLE_OAUTH_SETUP.md))
-- **Frontend (`frontend/.env`)**:
-  - `VITE_API_URL=http://localhost:8000/api/v1`
+In clinical workflows, medication context is often fragmented across prescriptions, encounter notes, discharge PDFs, and incident logs. When a clinician reviews a new order:
 
-## Setup & Start Commands (Windows PowerShell)
+1. **Unverified claims must not become memory.** Extracted document drafts and patient-reported experiences stay isolated (`PENDING_REVIEW`) until an authorised clinician verifies them.
+2. **Memory outages must never look like "no history."** MedRecall explicitly distinguishes `SUCCESS`, `EMPTY`, `PARTIAL`, and `UNAVAILABLE` retrieval states.
+3. **Every recalled claim must trace to a source record.** Hindsight `Recall` and `Reflect` outputs are cross-checked against authoritative MongoDB records; unsupported citations or inflated causality labels (such as claiming `"confirmed"` without a `CONFIRMED` source record) are dropped automatically.
+4. **Strict tenant and patient isolation.** Patient memories live in isolated server-side banks (`medrecall_t_<tenant>_p_<patient>`) with zero direct PHI in memory payloads, and institutional analytics only surface de-identified aggregate signals meeting the `PATTERN_MIN_CASE_THRESHOLD` (`3+` cases).
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  UI["React 19 + Vite + Tailwind UI<br/>(Doctor · Pharmacist · Patient · Admin)"] -->|HTTPS / Bearer JWT| API["Express REST API (/api/v1)<br/>RBAC · Tenant & Ownership Guards"]
+  API -->|Source of Truth| DB[("MongoDB / Mongoose<br/>(18 Versioned Collections)")]
+  API -->|Private Uploads| FS["Local Private Storage<br/>(SHA-256 · UUID keys)"]
+  DB -->|Transactional Outbox| Worker["MemorySync Outbox Worker<br/>(Idempotent · Exponential Backoff)"]
+  Worker -->|Retain / Reconcile| HS["Hindsight Memory Service<br/>(Isolated Patient & Tenant Banks)"]
+  API -->|Recall / Reflect| HS
+  API -->|Claim & Source Verification| DB
+```
+
+### Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Frontend** | React 19, TypeScript, Vite 6, Tailwind CSS 3, React Router 7, GSAP, Three.js/Vanta, Lenis |
+| **Backend** | Node.js (ESM), Express 4, Zod validation, Helmet, CORS, Express Rate Limit, Multer, `pdf-parse` |
+| **Database** | MongoDB + Mongoose 8 (with persistent local WiredTiger fallback via `mongodb-memory-server` in dev) |
+| **Authentication** | JWT access tokens + SHA-256 hashed refresh tokens with revocation, Google OAuth 2.0 (PKCE `S256` + HttpOnly signed state cookie + `google-auth-library`) |
+| **Memory Layer** | Hindsight HTTP Gateway (`Retain`, `Recall`, `Reflect`, `Reconcile`) + MongoDB Outbox Worker |
+| **Testing & Lint** | Vitest, Supertest, React Testing Library, jsdom, ESLint 9 |
+
+---
+
+## Role-Based Access Control (4 Active Roles)
+
+MedRecall enforces centralized role, tenant (`hospitalId`), and patient-ownership checks at both the Express middleware/service layer and React Router guards:
+
+| Role | Default Dashboard | Core Workspace & Capabilities | Restricted From |
+| :--- | :--- | :--- | :--- |
+| **`DOCTOR`** | `/doctor/dashboard` | Patient CRUD/archive, encounters, prescriptions (create, dose adjust, discontinue, version history), incident verification/correction, interventions & outcomes, document review/approval, Medication Review Recall, profile/password | Admin governance, cross-tenant data |
+| **`PHARMACIST`** | `/pharmacist/dashboard` | Prescription queue, permitted dosage/status updates, patient search & timelines, medication history, incident & document review, profile/password | Creating/discontinuing prescriptions, patient creation/archive, Admin governance |
+| **`PATIENT`** | `/patient/dashboard` | Isolated Patient Portal: read-only medical profile, prescriptions & medication history, allergies, `JourneyTimeline`, document upload/download, self-reported experiences (`PATIENT_REPORTED` + `PENDING_REVIEW`), account & Google linking | Other patients' records (`403`), clinician verification, Hindsight recall, Admin routes |
+| **`ADMIN`** | `/admin/dashboard` | User & role provisioning, legacy role reconciliation, single-use expiring `PatientLinkToken` issuance/revocation, system health, tenant-scoped `MemorySync` outbox runs/retries, audit logs, de-identified Institutional Insights (`3+` cases) | Unrestricted clinical patient timelines, prescribing, incident editing |
+
+---
+
+## Key Capabilities
+
+### 1. Clinical Core & Longitudinal Ledger
+* **Medication Normalization ([medNormalizer.js](backend/src/services/medNormalizer.js)):** Maps brand names (e.g. `Amoxil`, `Zestril`, `Glucophage`) to normalized active ingredients so allergies and recall queries match across brand/generic variants.
+* **Versioned Prescriptions & Event Ledger:** Every initiation, dose change, hold, discontinuation, allergy, incident verification, intervention (including `alternativeMedicationId`), and append-only outcome writes to `PrescriptionHistory` and `MedicationEvent`.
+* **Evidence-Verified Medication Review ([recallService.js](backend/src/services/recallService.js)):** Queries normalized allergies, structured verified incidents, unverified candidates, and Hindsight `Recall`/`Reflect`. Verifies every cited `source_incident_id` against MongoDB and supports clinician dispositions (`ACKNOWLEDGED`, `ALTERNATIVE_CONSIDERED`, `PROCEEDED_WITH_MONITORING`, `DEFERRED`, or reopening to `PENDING`).
+
+### 2. Google OAuth 2.0 & Secure Patient Record Linking
+* **Google Sign-In ([googleOAuthService.js](backend/src/services/googleOAuthService.js)):** Server-side Authorization Code flow with PKCE (`S256`), HMAC-signed HttpOnly state cookie (`medrecall_oauth_tx`), OIDC `nonce` check, and backend ID token validation (`iss`, `aud`, `exp`, `email_verified`).
+* **Safe Role Preservation & Account Linking:** Existing Doctor, Pharmacist, Patient, or Admin accounts with a matching verified email link securely while preserving their assigned role and hospital. Brand-new Google registrants are assigned `PATIENT` only and routed to `/patient/onboarding`.
+* **Single-Use Expiring Patient Link Tokens ([PatientLinkToken.js](backend/src/models/PatientLinkToken.js)):** Patients cannot claim an existing hospital chart by entering a patient ID. They either create a new personal chart during onboarding or redeem an administrator-issued, SHA-256 hashed, single-use expiring invitation token. See [docs/GOOGLE_OAUTH_SETUP.md](docs/GOOGLE_OAUTH_SETUP.md) for Google Cloud Console setup.
+
+### 3. Guarded Document Pipeline & Institutional Safety Insights
+* **Document Extraction & Clinician Gate ([extractorService.js](backend/src/services/extractorService.js)):** Validates `.pdf` (`%PDF-` magic bytes) and `.txt` files up to `10 MB`, stores privately with UUID keys and SHA-256 checksums, extracts candidate fields with line/page provenance (via optional OpenAI-compatible LLM or deterministic fallback, never outputting `CONFIRMED` causality), and distinguishes `VERIFIED` vs `CORRECTED` on clinician approval.
+* **De-identified Pattern Analytics ([patternService.js](backend/src/services/patternService.js)):** Aggregates verified tenant incidents by normalized ingredient and reaction type, suppressing any group below `PATTERN_MIN_CASE_THRESHOLD` (`3` by default) and excluding soft-deleted records.
+
+---
+
+## Project Structure
+
+```text
+MedRecall/
+├── backend/
+│   ├── src/
+│   │   ├── config/          # Env loader, MongoDB + local WiredTiger setup, structured logger
+│   │   ├── integrations/    # Hindsight HTTP gateway (Retain, Recall, Reflect, Reconcile)
+│   │   ├── middleware/      # JWT auth, RBAC, tenant & patient ownership guards, error envelope
+│   │   ├── models/          # 18 Mongoose schemas (UUID keys, schema v1.2.0)
+│   │   ├── routes/          # auth, patientPortal, patients, clinical, incidents, documents, reviews, analytics, admin
+│   │   ├── scripts/         # seedSynthetic.js & migrateUsersAndRoles.js
+│   │   ├── services/        # recall, Google OAuth, extractor, pattern analytics, medNormalizer, audit, event, migration
+│   │   └── workers/         # Outbox MemorySync worker with exponential backoff
+│   └── tests/               # Vitest + Supertest integration suite (7 files, 24 tests)
+├── frontend/
+│   ├── src/
+│   │   ├── components/      # Layout, AlertCard, GuidedDemo, DnaHelix, RecallPreview, charts, journey timeline
+│   │   ├── lib/             # API client (401 refresh retry), AuthProvider, types, formatting
+│   │   ├── pages/           # Role dashboards, clinical pages, Patient Portal, Admin console, Profile
+│   │   └── test/            # Vitest + React Testing Library role & portal tests
+│   └── vitest.config.ts
+├── docs/
+│   └── GOOGLE_OAUTH_SETUP.md
+├── .env.example
+└── README.md
+```
+
+---
+
+## Quickstart
+
+### Prerequisites
+* **Node.js** `18+` (recommended `20+`) and `npm`
+* *(Optional)* External MongoDB / Atlas URI — if `MONGODB_URI` is left blank in development, MedRecall automatically starts a persistent local WiredTiger MongoDB in `backend/.local-mongodb` and seeds synthetic demo data.
+* *(Optional)* Running Hindsight server (`HINDSIGHT_BASE_URL`) — if unavailable, clinical writes still persist safely and Medication Review displays `MEMORY_UNAVAILABLE` alongside available structured records.
 
 ### 1. Install Dependencies
+
+**Windows PowerShell:**
 ```powershell
-cd MedRecall\backend; npm install
+cd backend; npm install
 cd ..\frontend; npm install
 ```
 
-### 2. Optional: Seed & Migrate External MongoDB
-If using an external `MONGODB_URI` instead of the persistent local `.local-mongodb` fallback:
-```powershell
-cd MedRecall\backend; npm run migrate; npm run seed
+**macOS / Linux (Bash):**
+```bash
+cd backend && npm install
+cd ../frontend && npm install
 ```
 
-### 3. Run Backend & Frontend
-Terminal 1 (API on `http://localhost:8000`):
+### 2. Configure Environment Variables (Optional for Local Demo)
+
+Copy `.env.example` to `.env` inside `backend/` and `frontend/`. Local defaults work out of the box without any manual `.env` setup.
+
+| Variable (`backend/.env`) | Default / Example | Purpose |
+| :--- | :--- | :--- |
+| `PORT` | `8000` | Express API port |
+| `MONGODB_URI` | *(empty in dev)* | External MongoDB URI (required when `NODE_ENV=production`) |
+| `MONGODB_LOCAL_DATA_DIR` | `./.local-mongodb` | Local WiredTiger data directory when `MONGODB_URI` is empty |
+| `ALLOW_SYNTHETIC_SEED` | `true` | Auto-seeds synthetic demo accounts & patients `P001`–`P004` in dev |
+| `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` | *(dev fallback)* | Signing secrets for access (`30m`) & refresh (`7d`) JWTs |
+| `HINDSIGHT_BASE_URL` | `http://localhost:8888` | Hindsight memory service base URL |
+| `HINDSIGHT_API_KEY` | *(empty)* | Optional bearer token for hosted Hindsight |
+| `UPLOAD_DIR` / `UPLOAD_MAX_BYTES` | `./uploads` / `10485760` | Private document storage folder & max upload size (10 MB) |
+| `LLM_API_KEY` / `LLM_API_BASE_URL` / `LLM_MODEL` | *(empty)* | Optional OpenAI-compatible extractor (falls back to deterministic extractor) |
+| `PATTERN_MIN_CASE_THRESHOLD` | `3` | Minimum verified cases required before surfacing an institutional signal |
+| `CORS_ORIGIN` / `FRONTEND_URL` | `http://localhost:5173` | Allowed frontend origin and OAuth redirect base URL |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_CALLBACK_URL` | *(empty)* | Google OAuth 2.0 credentials ([setup guide](docs/GOOGLE_OAUTH_SETUP.md)) |
+
+Frontend (`frontend/.env`):
+* `VITE_API_URL=http://localhost:8000/api/v1`
+
+### 3. Migrate & Seed (If Using an External `MONGODB_URI`)
+
 ```powershell
-cd MedRecall\backend; npm run dev
+cd backend; npm run migrate; npm run seed
 ```
 
-Terminal 2 (React + Vite UI on `http://localhost:5173`):
+### 4. Start Backend & Frontend
+
+**Terminal 1 — Backend API (`http://localhost:8000`):**
 ```powershell
-cd MedRecall\frontend; npm run dev
+cd backend; npm run dev
 ```
 
-## Synthetic Demo Accounts (Password: `Pass@1234`)
+**Terminal 2 — Frontend UI (`http://localhost:5173`):**
+```powershell
+cd frontend; npm run dev
+```
 
-- **Doctor**: `doctor@medrecall.demo` → `/doctor/dashboard`
-- **Pharmacist**: `pharmacist@medrecall.demo` → `/pharmacist/dashboard`
-- **Patient**: `patient@medrecall.demo` (linked to `P001`) → `/patient/dashboard`
-- **Admin**: `admin@medrecall.demo` → `/admin/dashboard`
+---
 
-Includes synthetic patients `P001` (Amoxicillin reaction, discontinued & switched to Azithromycin, resolved outcomes, allergy record, prescription history, event ledger), `P002` (Metformin history + pending Lisinopril incident), and `P003`/`P004` (verified Amoxicillin signals for institutional safety insights).
+## Synthetic Demo Accounts (`Pass@1234`)
 
-## Verification Commands
+All four roles are available as one-click demo buttons on `/login` in development:
+
+| Role | Email | Password | Landing Route |
+| :--- | :--- | :--- | :--- |
+| **Doctor** | `doctor@medrecall.demo` | `Pass@1234` | `/doctor/dashboard` |
+| **Pharmacist** | `pharmacist@medrecall.demo` | `Pass@1234` | `/pharmacist/dashboard` |
+| **Patient** | `patient@medrecall.demo` *(linked to `P001`)* | `Pass@1234` | `/patient/dashboard` |
+| **Admin** | `admin@medrecall.demo` | `Pass@1234` | `/admin/dashboard` |
+
+### Seeded Clinical Scenarios
+* **`P001`:** Complete connected medication story — `Amoxicillin` (`500 mg TID`) → generalized maculopapular rash (`SUSPECTED`, clinician-verified) → switched to `Azithromycin` → outcomes `IMPROVED` & `RESOLVED`, plus a verified allergy record and `MedicationEvent` ledger.
+* **`P002`:** `Metformin` history (`DOSE_ADJUSTED` → `IMPROVED`), a `PENDING_REVIEW` `PATIENT_REPORTED` `Lisinopril` dry cough incident (ideal for demonstrating the **Before → Verify/Retain → After Recall** flow), and a pending document extraction draft (`Synthetic_Followup_Note_P002.txt`).
+* **`P003` & `P004`:** Additional verified `Amoxicillin` reactions so institutional pattern analytics trigger above the `3+` threshold on `/admin/insights`.
+
+---
+
+## Verification & Automated Tests
+
+Run the full lint, unit/integration test, and production build checks:
 
 ```powershell
-# Backend lint & full Vitest suite
-cd MedRecall\backend; npm run lint; npm test
+# Backend: ESLint + Vitest + Supertest (7 test files, 24 tests)
+cd backend; npm run lint; npm test
 
-# Frontend lint, unit tests, typecheck & production build
-cd MedRecall\frontend; npm run lint; npm test; npm run build
+# Frontend: ESLint + Vitest + React Testing Library (6 tests) + TypeScript & Vite build
+cd frontend; npm run lint; npm test; npm run build
 ```
+
+* **Backend suite (`backend/tests/`):** Covers health & error envelopes, JWT + refresh revocation, RBAC & audit logging, brand-to-ingredient normalization, versioned prescriptions & outcomes, Hindsight Retain/Recall/Reflect claim verification, `UNAVAILABLE` vs `EMPTY` vs `PARTIAL` states, PDF/TXT upload & approval gating, de-identified pattern thresholds, Google OAuth PKCE/CSRF/ID-token validation, Patient Portal ownership isolation, single-use `PatientLinkToken` redemption, and legacy `SAFETY_REVIEWER` safe migration.
+* **Frontend suite (`frontend/src/test/roleAndPortal.test.tsx`):** Covers `LoginPage` Google sign-in + 4 demo roles, role-based navigation and cross-role route blocking for `DOCTOR`, `PHARMACIST`, `PATIENT`, and `ADMIN`, `AlertCard` disposition reopening (`PENDING`), and `ProfilePage` password updates.
