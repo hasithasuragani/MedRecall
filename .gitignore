@@ -3,15 +3,18 @@ node_modules/
 dist/
 build/
 coverage/
+*.tsbuildinfo
 
 # Env & secrets
 .env
 .env.*
 !.env.example
 
-# Local uploads & logs
+# Local uploads, logs & demo media
 uploads/
 .local-mongodb/
 *.log
 .DS_Store
 Thumbs.db
+MedRecall_Demo_1080p*.mp4
+MedRecall_Thumbnail_16x9.jpg
