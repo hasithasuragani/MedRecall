@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-paper font-sans text-ink antialiased;
+    font-feature-settings: "ss01";
+    text-rendering: optimizeLegibility;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply font-medium text-ink;
+  }
+  ::selection {
+    background: #e0ead3;
+    color: #1f1b16;
+  }
+  :focus-visible {
+    outline: 2px solid #4f8236;
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  table {
+    font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-control px-4 text-sm font-medium transition-[background-color,border-color,color,transform] duration-150 ease-calm active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-ink text-paper hover:bg-slate-800;
+  }
+  .btn-accent {
+    @apply btn bg-accent text-white hover:bg-teal-800;
+  }
+  .btn-quiet {
+    @apply btn border border-line bg-surface text-ink hover:bg-raised;
+  }
+  .btn-lg {
+    @apply h-12 px-5 text-[15px];
+  }
+  .card {
+    @apply rounded-card border border-line bg-surface shadow-soft;
+  }
+  .field {
+    @apply h-10 w-full rounded-control border border-slate-300 bg-surface px-3 text-sm text-ink placeholder:text-ink-3 transition-[border-color,box-shadow] duration-150 ease-calm focus:border-accent-mark focus:outline-none focus:ring-4 focus:ring-teal-100;
+  }
+  .label {
+    @apply mb-1.5 block text-[13px] font-medium text-ink-2;
+  }
+  .meta {
+    @apply text-xs text-ink-3 tabular-nums;
+  }
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+  [data-magnetic] {
+    transition-property: background-color, border-color, color;
+  }
+  .reveal {
+    visibility: hidden;
+  }
+  /* Quiet page entrance: each top-level block of a page fades and rises 8px as it mounts. */
+  .page-enter > * > * {
+    animation: rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .page-enter > * > :nth-child(2) { animation-delay: 50ms; }
+  .page-enter > * > :nth-child(3) { animation-delay: 100ms; }
+  .page-enter > * > :nth-child(4) { animation-delay: 150ms; }
+  .page-enter > * > :nth-child(n + 5) { animation-delay: 200ms; }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.skeleton {
+  background: linear-gradient(90deg, #efe9df 0%, #f7f4ee 50%, #efe9df 100%);
+  background-size: 200% 100%;
+  animation: skeleton 1.4s ease-in-out infinite;
+}
+@keyframes skeleton {
+  from { background-position: 100% 0; }
+  to { background-position: -100% 0; }
+}
+.toast-in { animation: toast-in 0.35s cubic-bezier(0.22, 1, 0.36, 1) both; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .toast-in { animation: none; }
+}

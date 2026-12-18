@@ -1,0 +1,17 @@
+# Node / Vite
+node_modules/
+dist/
+build/
+coverage/
+
+# Env & secrets
+.env
+.env.*
+!.env.example
+
+# Local uploads & logs
+uploads/
+.local-mongodb/
+*.log
+.DS_Store
+Thumbs.db
